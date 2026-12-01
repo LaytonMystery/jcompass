@@ -2963,3 +2963,29 @@ Object.assign(window.JC, {
   stopSpotCheckScheduler,
   triggerNotificationToast
 });
+/* ═══════════════════════════════════════════════════════════════════════
+   SECTION 20: INITIALIZATION
+   ═══════════════════════════════════════════════════════════════════════ */
+
+async function initApp() {
+  // 1. Initialize Supabase
+  supabaseClient = window.supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY);
+  console.log('JCompass: Supabase client initialized.');
+
+  // 2. Load User Session
+  // (Change Session.get() to whatever your original code used, e.g. Session.getUser())
+  currentUser = Session.get();
+
+  if (currentUser) {
+    // 3. Run app startup
+    await enforceSessionGuard();
+    startLiveClock();
+    console.log('Sentinel JCompass initialized (v7.5)');
+  } else {
+    // Redirect to login if no session is found
+    window.location.href = 'login.html'; 
+  }
+}
+
+// Start the app when the page loads
+document.addEventListener('DOMContentLoaded', initApp);
