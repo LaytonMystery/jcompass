@@ -1,6 +1,11 @@
 /**
  * ╔══════════════════════════════════════════════════════════════════════╗
  * ║  SENTINEL JOURNALIST'S COMPASS v7.5 (Complete)                       ║
+ * ║  · Timezone-safe deadlines (local date parsing)                     ║
+ * ║  · String-ID comparison everywhere (UUID-safe)                      ║
+ * ║  · Avatar system (upload + display across UI)                       ║
+ * ║  · 50+ member scale (staff search, paginated attendance)            ║
+ * ║  · Real-time backoff + extra table subscriptions                    ║
  * ╚══════════════════════════════════════════════════════════════════════╝
  */
 
@@ -13,26 +18,34 @@ const SESSION_KEY  = CONFIG.SESSION_KEY;
    SECTION 0: v7.5 UTILITY EXTENSIONS
    ═══════════════════════════════════════════════════════════════════════ */
 
-Utils.initials = (name) => (name || '?').split(/\s+/).filter(Boolean).map(w => w[0]).join('').substring(0, 2).toUpperCase();
+Utils.initials = (name) => (name || '?')
+  .split(/\s+/).filter(Boolean).map(w => w[0]).join('').substring(0, 2).toUpperCase();
 
 Utils.avatarHtml = (user, size = 'md') => {
   if (!user) return '';
   const url = user.avatar_url || user.avatarUrl || '';
   const initials = Utils.initials(user.name);
   if (url) {
-    return '<img class="avatar avatar-' + size + '" src="' + esc(url) + '" alt="' + esc(user.name) + '" loading="lazy" onerror="this.onerror=null;this.replaceWith(Object.assign(document.createElement(\'div\'),{className:\'avatar avatar-' + size + ' avatar-fallback\',textContent:\'' + esc(initials) + '\'}))">';
+    return '<img class="avatar avatar-' + size + '" src="' + esc(url) +
+      '" alt="' + esc(user.name) + '" loading="lazy" onerror="this.onerror=null;this.replaceWith(Object.assign(document.createElement(\'div\'),{className:\'avatar avatar-' + size + ' avatar-fallback\',textContent:\'' + esc(initials) + '\'}))">';
   }
   return '<div class="avatar avatar-' + size + ' avatar-fallback">' + esc(initials) + '</div>';
 };
 
 Utils.findUser = (name) => registeredUsersDB.find(u => u.name === name) || null;
 Utils.avatarByName = (name, size = 'md') => Utils.avatarHtml(Utils.findUser(name), size);
-Utils.localDate = (isoDate) => !isoDate ? null : new Date(isoDate + 'T00:00:00');
+
+Utils.localDate = (isoDate) => {
+  if (!isoDate) return null;
+  return new Date(isoDate + 'T00:00:00');
+};
+
 Utils.daysBetweenLocal = (isoA, isoB) => {
   const a = Utils.localDate(isoA), b = Utils.localDate(isoB);
   if (!a || !b) return null;
   return Math.round((a - b) / 86400000);
 };
+
 Utils.publicUrl = (client, bucket, path) => {
   if (!client) return '';
   const { data } = client.storage.from(bucket).getPublicUrl(path);
@@ -40,18 +53,40 @@ Utils.publicUrl = (client, bucket, path) => {
 };
 
 /* ═══════════════════════════════════════════════════════════════════════
-   SECTION 1: CACHE & STATE
+   SECTION 1: CACHE
    ═══════════════════════════════════════════════════════════════════════ */
 
 const CACHE_KEYS = {
-  projects: CACHE_PREFIX + 'projects', deployments: CACHE_PREFIX + 'deployments', assignments: CACHE_PREFIX + 'assignments',
-  events: CACHE_PREFIX + 'events', announcements: CACHE_PREFIX + 'announcements', attendance: CACHE_PREFIX + 'attendance',
-  sources: CACHE_PREFIX + 'sources', archiveRequests: CACHE_PREFIX + 'archive_requests', auditLog: CACHE_PREFIX + 'audit_log',
+  projects:         CACHE_PREFIX + 'projects',
+  deployments:      CACHE_PREFIX + 'deployments',
+  assignments:      CACHE_PREFIX + 'assignments',
+  events:           CACHE_PREFIX + 'events',
+  announcements:    CACHE_PREFIX + 'announcements',
+  attendance:       CACHE_PREFIX + 'attendance',
+  sources:          CACHE_PREFIX + 'sources',
+  archiveRequests:  CACHE_PREFIX + 'archive_requests',
+  auditLog:         CACHE_PREFIX + 'audit_log',
   dismissedNotices: 'jcompass_dismissed_notices'
 };
 
 const cacheLoad = (key, fb) => Utils.store.get(key, fb);
 const cacheSave = (key, val) => Utils.store.set(key, val);
+
+function wipeLegacyCache() {
+  const keep = [SESSION_KEY, 'jcompass_theme', 'jcompass_mode'];
+  const toRemove = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (!key || !key.startsWith('jcompass_')) continue;
+    if (keep.includes(key) || key.startsWith(CACHE_PREFIX)) continue;
+    toRemove.push(key);
+  }
+  toRemove.forEach(k => Utils.store.del(k));
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+   SECTION 2: STATE
+   ═══════════════════════════════════════════════════════════════════════ */
 
 let currentUser = null;
 let supabaseClient = null;
@@ -66,17 +101,21 @@ const isAssignable = (role) => role !== 'ADMIN';
 
 const reporterSelection = new Set();
 const assigneeSelection = new Set();
+let newProjectAssignee = '';
 
-let projects = cacheLoad(CACHE_KEYS.projects, []);
-let assignments = cacheLoad(CACHE_KEYS.assignments, []);
-let deployments = cacheLoad(CACHE_KEYS.deployments, []);
-let events = cacheLoad(CACHE_KEYS.events, []);
-let announcements = cacheLoad(CACHE_KEYS.announcements, []);
-let attendanceLogs = cacheLoad(CACHE_KEYS.attendance, []);
-let sources = cacheLoad(CACHE_KEYS.sources, []);
-let archiveRequests = cacheLoad(CACHE_KEYS.archiveRequests, []);
-let auditLog = cacheLoad(CACHE_KEYS.auditLog, []);
-let registeredUsersDB = [];
+function parseAssignees(str) {
+  return (str || '').split(',').map(s => s.trim()).filter(Boolean);
+}
+function isUserAssigned(assigneeField, userName) {
+  if (!userName) return false;
+  const list = parseAssignees(assigneeField).map(n => n.toLowerCase());
+  return list.includes(userName.toLowerCase());
+}
+function renderAssigneeChips(assigneeField) {
+  const list = parseAssignees(assigneeField);
+  if (list.length === 0) return '<span style="color:var(--text-muted);">—</span>';
+  return list.map(n => '<span class="assignee-chip">' + esc(n) + '</span>').join('');
+}
 
 let currentFilter = 'ALL';
 let searchQuery = '';
@@ -88,37 +127,81 @@ let auditSearchQuery = '';
 let activeProfileId = null;
 let activeDeploymentId = null;
 let activeSubmissionId = null;
+
 let attendancePage = 0;
 const ATTENDANCE_PAGE_SIZE = 100;
+
 let staffSearchQuery = '';
 let staffVisibleLimit = 30;
 
-function parseAssignees(str) { return (str || '').split(',').map(s => s.trim()).filter(Boolean); }
-function isUserAssigned(assigneeField, userName) {
-  if (!userName) return false;
-  return parseAssignees(assigneeField).map(n => n.toLowerCase()).includes(userName.toLowerCase());
-}
-function renderAssigneeChips(assigneeField) {
-  const list = parseAssignees(assigneeField);
-  if (list.length === 0) return '<span style="color:var(--text-muted);">—</span>';
-  return list.map(n => '<span class="assignee-chip">' + esc(n) + '</span>').join('');
-}
+let projects          = cacheLoad(CACHE_KEYS.projects, []);
+let assignments       = cacheLoad(CACHE_KEYS.assignments, []);
+let deployments       = cacheLoad(CACHE_KEYS.deployments, []);
+let events            = cacheLoad(CACHE_KEYS.events, []);
+let announcements     = cacheLoad(CACHE_KEYS.announcements, []);
+let attendanceLogs    = cacheLoad(CACHE_KEYS.attendance, []);
+let sources           = cacheLoad(CACHE_KEYS.sources, []);
+let archiveRequests   = cacheLoad(CACHE_KEYS.archiveRequests, []);
+let registeredUsersDB = [];
+let archivedReports   = [];
+let activitySummaries = [];
+let auditLog          = cacheLoad(CACHE_KEYS.auditLog, []);
+let dismissedNoticeIds = cacheLoad(CACHE_KEYS.dismissedNotices, []);
 
 function flushCachedCollections() {
-  cacheSave(CACHE_KEYS.projects, projects); cacheSave(CACHE_KEYS.deployments, deployments); cacheSave(CACHE_KEYS.assignments, assignments);
-  cacheSave(CACHE_KEYS.events, events); cacheSave(CACHE_KEYS.announcements, announcements); cacheSave(CACHE_KEYS.attendance, attendanceLogs);
-  cacheSave(CACHE_KEYS.sources, sources); cacheSave(CACHE_KEYS.archiveRequests, archiveRequests); cacheSave(CACHE_KEYS.auditLog, auditLog);
+  cacheSave(CACHE_KEYS.projects, projects);
+  cacheSave(CACHE_KEYS.deployments, deployments);
+  cacheSave(CACHE_KEYS.assignments, assignments);
+  cacheSave(CACHE_KEYS.events, events);
+  cacheSave(CACHE_KEYS.announcements, announcements);
+  cacheSave(CACHE_KEYS.attendance, attendanceLogs);
+  cacheSave(CACHE_KEYS.sources, sources);
+  cacheSave(CACHE_KEYS.archiveRequests, archiveRequests);
+  cacheSave(CACHE_KEYS.auditLog, auditLog);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   SECTION 2: SYNC & REALTIME
+   SECTION 3: AUDIT
+   ═══════════════════════════════════════════════════════════════════════ */
+
+async function logAudit(action, targetType, targetId, targetName, details) {
+  if (!currentUser) return;
+  const entry = {
+    actor: currentUser.name, action, target_type: targetType,
+    target_id: String(targetId || ''), target_name: targetName || '',
+    details: details || ''
+  };
+  if (supabaseClient) {
+    try {
+      const { data, error } = await supabaseClient.from('audit_log').insert(entry).select().single();
+      if (error) throw error;
+      auditLog.unshift({ ...entry, id: data.id, created_at: data.created_at });
+      cacheSave(CACHE_KEYS.auditLog, auditLog);
+      renderAuditLogTable();
+    } catch (err) { console.warn('Audit write failed:', err); }
+  }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+   SECTION 4: SYNC
    ═══════════════════════════════════════════════════════════════════════ */
 
 async function syncAllDataFromSupabase() {
   if (!supabaseClient) return;
   console.log('🔄 Syncing (parallel)…');
   const token = Session.getToken();
-  
+
+  async function retryOnce(fn, label) {
+    try { return await fn(); }
+    catch (e1) {
+      if (e1 && e1.name === 'AbortError') {
+        await new Promise(r => setTimeout(r, 400));
+        return await fn();
+      }
+      throw e1;
+    }
+  }
+
   const jobs = [
     () => supabaseClient.from('projects').select('*').order('id', { ascending: true }),
     () => supabaseClient.from('deployments').select('*').order('id', { ascending: true }),
@@ -132,28 +215,91 @@ async function syncAllDataFromSupabase() {
     () => supabaseClient.rpc('list_users', { p_token: token })
   ];
 
-  const results = await Promise.allSettled(jobs.map(fn => fn()));
+  const labels = ['projects','deployments','assignments','events','sources','archive_requests','audit_log','attendance','pings','users'];
+  const results = await Promise.allSettled(jobs.map((fn, i) => retryOnce(fn, labels[i])));
+
   const pick = i => results[i].status === 'fulfilled' ? results[i].value : { data: null, error: results[i].reason };
   const b = Utils.bool;
 
-  { const { data, error } = pick(0); if (!error) projects = (data || []).map(p => ({ id: p.id, title: p.title, category: p.category, deadline: p.deadline, status: p.status, priority: p.priority, progress: p.progress, reporter: p.reporter || '', notes: p.notes || '', tags: p.tags || '', archived: b(p.archived), created_at: p.created_at, submission_text: p.submission_text || '', submission_file: p.submission_file || '', submitted_by: p.submitted_by || '', submitted_at: p.submitted_at || null, created_by: p.created_by || '' })); }
-  { const { data, error } = pick(1); if (!error) deployments = (data || []).map(d => ({ id: d.id, title: d.title, description: d.description || '', location: d.location || '', reporter: d.reporter || '', priority: d.priority || 'MEDIUM', status: d.status || 'ACTIVE', imageData: d.image_data || '', createdBy: d.created_by || '', venue_name: d.venue_name || '', venue_lat: d.venue_lat ?? null, venue_lon: d.venue_lon ?? null, venue_radius: d.venue_radius ?? 150, archived: b(d.archived), created_at: d.created_at })); }
-  { const { data, error } = pick(2); if (!error) assignments = (data || []).map(a => ({ id: a.id, title: a.title, assignee: a.assignee || '', description: a.description || '', priority: a.priority || 'MEDIUM', due_date: a.due_date || '', created_by: a.created_by || '', status: a.status || 'PENDING', submission_text: a.submission_text || '', submission_file: a.submission_file || '', submitted_by: a.submitted_by || '', submitted_at: a.submitted_at || null, reviewed_by: a.reviewed_by || '', reviewed_at: a.reviewed_at || null, review_notes: a.review_notes || '', archived: b(a.archived), created_at: a.created_at })); }
-  { const { data, error } = pick(3); if (!error) events = (data || []).map(e => ({ id: e.id, name: e.name, date: e.date, completed: b(e.completed), archived: b(e.archived) })); }
-  { const { data, error } = pick(4); if (!error) sources = (data || []).map(s => ({ id: s.id, name: s.name, beat: s.beat || '', contact: s.contact || '', reliability: s.reliability || 'MEDIUM', notes: s.notes || '', createdBy: s.created_by || 'Unknown' })); }
-  { const { data, error } = pick(5); if (!error) archiveRequests = (data || []).map(r => ({ id: r.id, project_id: r.project_id, project_title: r.project_title || '', requester: r.requester, request_timestamp: r.request_timestamp || '', status: r.status || 'PENDING' })); }
-  { const { data, error } = pick(6); if (!error) auditLog = (data || []).map(a => ({ id: a.id, actor: a.actor, action: a.action, target_type: a.target_type || '', target_id: a.target_id || '', target_name: a.target_name || '', details: a.details || '', created_at: a.created_at })); }
-  { const { data, error } = pick(7); if (!error) attendanceLogs = (data || []).map(row => ({ id: 'remote-' + row.id, reporter: row.reporter, role: row.role, date: row.date, time: row.time, lat: row.lat, lon: row.lon, accuracy: row.accuracy, location: row.location, note: row.note || '', timestamp: row.timestamp_iso, check_out_time: row.check_out_time || '', check_out_lat: row.check_out_lat || '', check_out_lon: row.check_out_lon || '', check_out_timestamp: row.check_out_timestamp || '', task_ref: row.task_ref || '', task_ref_id: row.task_ref_id || '', check_type: row.check_type || 'CHECK_IN', session_ref: row.session_ref || null })); }
-  { const { data, error } = pick(8); if (!error) announcements = (data || []).map(row => ({ id: 'remote-' + row.id, sender: row.sender, target: row.target, text: row.message, timestamp: Utils.fmtDate(row.created_at, { month: 'short', day: 'numeric', year: 'numeric' }) })); }
-  { const r = pick(9); if (!r.error && r.data) registeredUsersDB = r.data.map(u => ({ id: u.id, name: u.name, role: u.role, code: u.code, avatar_url: u.avatar_url || '', created: u.created_at ? Utils.fmtDate(u.created_at, { month: 'short', day: 'numeric', year: 'numeric' }) : '—' })); }
+  {
+    const { data, error } = pick(0);
+    if (!error) projects = (data || []).map(p => ({
+      id: p.id, title: p.title, category: p.category, deadline: p.deadline,
+      status: p.status, priority: p.priority, progress: p.progress,
+      reporter: p.reporter || '', notes: p.notes || '', tags: p.tags || '',
+      archived: b(p.archived), created_at: p.created_at,
+      submission_text: p.submission_text || '', submission_file: p.submission_file || '',
+      submitted_by: p.submitted_by || '', submitted_at: p.submitted_at || null, created_by: p.created_by || ''
+    }));
+  }
+  {
+    const { data, error } = pick(1);
+    if (!error) deployments = (data || []).map(d => ({
+      id: d.id, title: d.title, description: d.description || '', location: d.location || '', reporter: d.reporter || '',
+      priority: d.priority || 'MEDIUM', status: d.status || 'ACTIVE', imageData: d.image_data || '', createdBy: d.created_by || '',
+      venue_name: d.venue_name || '', venue_lat: d.venue_lat ?? null, venue_lon: d.venue_lon ?? null, venue_radius: d.venue_radius ?? 150,
+      archived: b(d.archived), created_at: d.created_at
+    }));
+  }
+  {
+    const { data, error } = pick(2);
+    if (!error) assignments = (data || []).map(a => ({
+      id: a.id, title: a.title, assignee: a.assignee || '', description: a.description || '', priority: a.priority || 'MEDIUM',
+      due_date: a.due_date || '', created_by: a.created_by || '', status: a.status || 'PENDING',
+      submission_text: a.submission_text || '', submission_file: a.submission_file || '', submitted_by: a.submitted_by || '', submitted_at: a.submitted_at || null,
+      reviewed_by: a.reviewed_by || '', reviewed_at: a.reviewed_at || null, review_notes: a.review_notes || '', archived: b(a.archived), created_at: a.created_at
+    }));
+  }
+  {
+    const { data, error } = pick(3);
+    if (!error) events = (data || []).map(e => ({ id: e.id, name: e.name, date: e.date, completed: b(e.completed), archived: b(e.archived) }));
+  }
+  {
+    const { data, error } = pick(4);
+    if (!error) sources = (data || []).map(s => ({ id: s.id, name: s.name, beat: s.beat || '', contact: s.contact || '', reliability: s.reliability || 'MEDIUM', notes: s.notes || '', createdBy: s.created_by || 'Unknown' }));
+  }
+  {
+    const { data, error } = pick(5);
+    if (!error) archiveRequests = (data || []).map(r => ({ id: r.id, project_id: r.project_id, project_title: r.project_title || '', requester: r.requester, request_timestamp: r.request_timestamp || '', status: r.status || 'PENDING' }));
+  }
+  {
+    const { data, error } = pick(6);
+    if (!error) auditLog = (data || []).map(a => ({ id: a.id, actor: a.actor, action: a.action, target_type: a.target_type || '', target_id: a.target_id || '', target_name: a.target_name || '', details: a.details || '', created_at: a.created_at }));
+  }
+  {
+    const { data, error } = pick(7);
+    if (!error) attendanceLogs = (data || []).map(row => ({
+      id: 'remote-' + row.id, reporter: row.reporter, role: row.role, date: row.date, time: row.time, lat: row.lat, lon: row.lon,
+      accuracy: row.accuracy, location: row.location, note: row.note || '', timestamp: row.timestamp_iso,
+      check_out_time: row.check_out_time || '', check_out_lat: row.check_out_lat || '', check_out_lon: row.check_out_lon || '', check_out_timestamp: row.check_out_timestamp || '',
+      task_ref: row.task_ref || '', task_ref_id: row.task_ref_id || '', check_type: row.check_type || 'CHECK_IN', session_ref: row.session_ref || null
+    }));
+  }
+  {
+    const { data, error } = pick(8);
+    if (!error) announcements = (data || []).map(row => ({ id: 'remote-' + row.id, sender: row.sender, target: row.target, text: row.message, timestamp: Utils.fmtDate(row.created_at, { month: 'short', day: 'numeric', year: 'numeric' }) }));
+  }
+  {
+    const r = pick(9);
+    if (!r.error && r.data) registeredUsersDB = r.data.map(u => ({
+      id: u.id, name: u.name, role: u.role, code: u.code, avatar_url: u.avatar_url || '',
+      created: u.created_at ? Utils.fmtDate(u.created_at, { month: 'short', day: 'numeric', year: 'numeric' }) : '—'
+    }));
+  }
 
   flushCachedCollections();
   console.log('✅ Sync complete.');
 }
 
+/* ═══════════════════════════════════════════════════════════════════════
+   SECTION 5: REALTIME
+   ═══════════════════════════════════════════════════════════════════════ */
+
 function debouncedSync() {
   if (_syncDebounceTimer) clearTimeout(_syncDebounceTimer);
-  _syncDebounceTimer = setTimeout(() => { syncAllDataFromSupabase().then(rebuildApplicationDOMViews).catch(console.warn); }, 800);
+  _syncDebounceTimer = setTimeout(() => {
+    syncAllDataFromSupabase().then(rebuildApplicationDOMViews).catch(console.warn);
+  }, 800);
 }
 
 function subscribeRealtime() {
@@ -165,17 +311,26 @@ function subscribeRealtime() {
       const id = 'remote-' + row.id;
       if (announcements.some(a => a.id === id)) return;
       const ann = { id, sender: row.sender, target: row.target, text: row.message, timestamp: Utils.fmtDate(row.created_at, { month: 'short', day: 'numeric', year: 'numeric' }) };
-      announcements.push(ann); flushCachedCollections(); generateAnnouncementsStream(); notifyIncomingPing(ann);
+      announcements.push(ann);
+      flushCachedCollections();
+      generateAnnouncementsStream();
+      notifyIncomingPing(ann);
     })
     .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'pings' }, ({ old }) => {
-      announcements = announcements.filter(a => a.id !== 'remote-' + old.id); flushCachedCollections(); generateAnnouncementsStream();
+      announcements = announcements.filter(a => a.id !== 'remote-' + old.id);
+      flushCachedCollections();
+      generateAnnouncementsStream();
     })
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'assignments' }, ({ new: row }) => {
-      if (isUserAssigned(row.assignee, currentUser.name) && row.created_by !== currentUser.name && window.JC.showAssignPopup) window.JC.showAssignPopup('New task assigned', row.title, 'assignments');
+      if (isUserAssigned(row.assignee, currentUser.name) && row.created_by !== currentUser.name && window.JC.showAssignPopup) {
+        window.JC.showAssignPopup('New task assigned', row.title, 'assignments');
+      }
       debouncedSync();
     })
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'projects' }, ({ new: row }) => {
-      if (row.reporter === currentUser.name && window.JC.showAssignPopup) window.JC.showAssignPopup('New project assigned', row.title, 'dashboard');
+      if (row.reporter === currentUser.name && window.JC.showAssignPopup) {
+        window.JC.showAssignPopup('New project assigned', row.title, 'dashboard');
+      }
       debouncedSync();
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => debouncedSync())
@@ -203,13 +358,15 @@ function subscribeRealtime() {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   SECTION 3: INIT & AUDIT
+   SECTION 6: NOTIFICATIONS
    ═══════════════════════════════════════════════════════════════════════ */
 
 let _toastTimer = null;
 function triggerNotificationToast(msg) {
-  const t = document.getElementById('toast'); if (!t) return;
-  t.innerText = msg; t.classList.add('active');
+  const t = document.getElementById('toast');
+  if (!t) return;
+  t.innerText = msg;
+  t.classList.add('active');
   if (_toastTimer) clearTimeout(_toastTimer);
   _toastTimer = setTimeout(() => { t.classList.remove('active'); _toastTimer = null; }, 3000);
 }
@@ -233,13 +390,9 @@ async function dispatchPing(sender, target, text) {
   if (typeof sendPushNotification === 'function') { if (target === 'ALL') sendPushNotification('📰 Announcement', sender + ': ' + text); else sendPushNotification('📌 Message from ' + sender, text, target); }
 }
 
-async function logAudit(action, targetType, targetId, targetName, details) {
-  if (!currentUser) return;
-  const entry = { actor: currentUser.name, action, target_type: targetType, target_id: String(targetId || ''), target_name: targetName || '', details: details || '' };
-  if (supabaseClient) {
-    try { const { data, error } = await supabaseClient.from('audit_log').insert(entry).select().single(); if (error) throw error; auditLog.unshift({ ...entry, id: data.id, created_at: data.created_at }); cacheSave(CACHE_KEYS.auditLog, auditLog); renderAuditLogTable(); } catch (err) { console.warn('Audit write failed:', err); }
-  }
-}
+/* ═══════════════════════════════════════════════════════════════════════
+   SECTION 7: SESSION / PERMISSIONS
+   ═══════════════════════════════════════════════════════════════════════ */
 
 async function enforceSessionGuard() {
   if (!currentUser) return;
@@ -267,6 +420,10 @@ function evaluateClearancePermissions() {
   }
 }
 
+/* ═══════════════════════════════════════════════════════════════════════
+   SECTION 8: MASTER REBUILD
+   ═══════════════════════════════════════════════════════════════════════ */
+
 function rebuildApplicationDOMViews() {
   generateDashboardStats(); populateAttendanceTaskRefs(); generateProjectDashboard(); generateAnnouncementsStream(); generateStaffDirectory();
   generateDeploymentsGrid(); generateAssignmentsGrid(); generateEventsTrackerChecklist(); generateDeadlineCalendarGrid(); initAttendancePage();
@@ -275,7 +432,7 @@ function rebuildApplicationDOMViews() {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   SECTION 4: DASHBOARD & PROJECTS
+   SECTION 9: DASHBOARD STATS
    ═══════════════════════════════════════════════════════════════════════ */
 
 function generateDashboardStats() {
@@ -286,6 +443,10 @@ function generateDashboardStats() {
   const set = (id, val) => { const el = document.getElementById(id); if (el) el.innerText = val; };
   set('statActiveProjects', active.length); set('statOverdue', overdue.length); set('statDueSoon', dueSoon.length); set('statStaffCount', staffCount); set('statTodayCheckins', todayCheckins);
 }
+
+/* ═══════════════════════════════════════════════════════════════════════
+   SECTION 10: PROJECTS
+   ═══════════════════════════════════════════════════════════════════════ */
 
 function formatCreatedBy(item) {
   if (!item) return ''; const name = item.creator || item.createdBy || item.created_by || ''; if (!name) return '';
@@ -397,6 +558,10 @@ async function archiveProjectFromOverdue(projectId) {
   p.archived = true; await logAudit('archive_project', 'project', p.id, p.title, 'Archived from overdue list'); flushCachedCollections(); generateNotificationBar(); generateProjectDashboard(); generateArchiveGrid(); generateDashboardStats(); triggerNotificationToast('✓ Project archived.');
 }
 
+/* ═══════════════════════════════════════════════════════════════════════
+   SECTION 11: PROJECT OUTPUT SUBMISSION
+   ═══════════════════════════════════════════════════════════════════════ */
+
 function openProjectSubmissionModal(projectId) {
   const p = projects.find(x => String(x.id) === String(projectId)); if (!p) return; if (!p.reporter || p.reporter.toLowerCase() !== currentUser.name.toLowerCase()) { triggerNotificationToast('Only the assigned member can submit this output.'); return; }
   activeProfileId = p.id; document.getElementById('projectSubModalCategory').innerText = 'PROJECT OUTPUT · ' + (p.category || ''); document.getElementById('projectSubModalTitle').innerText = p.title;
@@ -417,7 +582,7 @@ async function submitProjectOutput(projectId) {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   SECTION 5: ARCHIVE REQUESTS
+   SECTION 12: ARCHIVE REQUESTS
    ═══════════════════════════════════════════════════════════════════════ */
 
 async function submitArchiveRequest(projectId) {
@@ -452,7 +617,7 @@ function renderArchiveRequestsPanel() {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   SECTION 6: ANNOUNCEMENTS & STAFF
+   SECTION 13: ANNOUNCEMENTS + STAFF DIRECTORY
    ═══════════════════════════════════════════════════════════════════════ */
 
 function generateAnnouncementsStream() {
@@ -483,7 +648,7 @@ function generateStaffDirectory() {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   SECTION 7: DEPLOYMENTS & ASSIGNMENTS
+   SECTION 14: FIELD OPERATIONS
    ═══════════════════════════════════════════════════════════════════════ */
 
 function generateDeploymentsGrid() {
@@ -530,6 +695,10 @@ async function archiveDeployment(deploymentId) {
   if (supabaseClient) { try { const { data, error } = await supabaseClient.from('deployments').update({ archived: true }).eq('id', d.id).select(); if (error) throw error; if (!data || data.length === 0) throw new Error('Update blocked.'); } catch (err) { triggerNotificationToast('Archive failed: ' + err.message); return; } }
   d.archived = true; await logAudit('archive_deployment', 'deployment', d.id, d.title, 'Assigned members: ' + (d.reporter || '—')); flushCachedCollections(); document.getElementById('deploymentProfileModal').classList.remove('active'); rebuildApplicationDOMViews(); triggerNotificationToast('✓ Operation archived.');
 }
+
+/* ═══════════════════════════════════════════════════════════════════════
+   SECTION 15: ASSIGNMENTS
+   ═══════════════════════════════════════════════════════════════════════ */
 
 function generateAssignmentsGrid() {
   const container = document.getElementById('assignmentsGrid'); if (!container) return; container.innerHTML = ''; const visible = assignments.filter(a => !a.archived); const canManage = isPrivileged();
@@ -610,7 +779,7 @@ async function archiveAssignment(asgId) {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   SECTION 8: EVENTS & ATTENDANCE
+   SECTION 16: EVENTS + CALENDAR
    ═══════════════════════════════════════════════════════════════════════ */
 
 function generateEventsTrackerChecklist() {
@@ -660,6 +829,10 @@ function openCalendarDayModal(dateStr) {
   const canManageEvents = isPrivileged(); dayEvents.forEach(e => { html += '<div class="cal-day-item" style="border-left-color:#fbd38d; position:relative; padding-right:2.5rem;"><div class="cal-item-title">📌 ' + esc(e.name) + '</div><div class="cal-item-meta"><span>Event' + (e.completed ? ' • ✅ Completed' : '') + '</span></div>' + (canManageEvents ? '<button class="cal-event-del-btn" data-cal-evt-del="' + esc(e.id) + '" type="button" title="Delete event">✕</button>' : '') + '</div>'; });
   body.innerHTML = html; body.querySelectorAll('[data-cal-evt-del]').forEach(btn => { btn.addEventListener('click', async (ev) => { ev.stopPropagation(); await deleteEvent(btn.dataset.calEvtDel); openCalendarDayModal(dateStr); }); }); document.getElementById('calendarDayModal').classList.add('active');
 }
+
+/* ═══════════════════════════════════════════════════════════════════════
+   SECTION 17: ATTENDANCE
+   ═══════════════════════════════════════════════════════════════════════ */
 
 const CHECKIN_COOLDOWN_MS = 15 * 60 * 1000, SPOT_CHECK_MIN_MS = 20 * 60 * 1000, SPOT_CHECK_MAX_MS = 40 * 60 * 1000, SPOT_CHECK_RESPONSE_MS = 90 * 1000, SPOT_CHECK_STATE_KEY = 'jcompass_spot_state_v1';
 let attendanceTickerId = null, spotCheckTickerId = null, spotCheckOverlayEl = null, spotCheckCountdownInterval = null, _clockTimer = null;
@@ -813,6 +986,10 @@ async function processCheckOut() {
   }, () => { updateAttendanceButtons(); triggerNotificationToast('Location access denied.'); }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 });
 }
 
+/* ═══════════════════════════════════════════════════════════════════════
+   SECTION 18: PROFILE SETTINGS (Avatar Upload)
+   ═══════════════════════════════════════════════════════════════════════ */
+
 function openProfileSettings() {
   if (!currentUser) return; const me = registeredUsersDB.find(u => u.name === currentUser.name) || { name: currentUser.name, avatar_url: currentUser.avatar_url || '' }; let modal = document.getElementById('profileSettingsModal');
   if (!modal) { modal = document.createElement('div'); modal.className = 'modal-overlay'; modal.id = 'profileSettingsModal'; modal.innerHTML = '<div class="modal" style="max-width:480px; width:95vw;"><div class="modal-header"><h2 class="modal-title">Profile Settings</h2><button class="modal-close" data-close="profileSettingsModal" type="button">✕</button></div><div class="modal-body" id="profileSettingsBody" style="gap:0.9rem;"></div><div class="modal-footer"><button class="btn btn-ghost" data-close="profileSettingsModal" type="button">Cancel</button><button class="btn btn-primary" id="profileSavePhotoBtn" type="button">💾 Save Photo</button></div></div>'; document.body.appendChild(modal); modal.querySelectorAll('[data-close="profileSettingsModal"]').forEach(b => b.addEventListener('click', () => modal.classList.remove('active'))); }
@@ -833,7 +1010,7 @@ async function uploadAvatar(me) {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   SECTION 9: INITIALIZATION
+   SECTION 19: INITIALIZATION
    ═══════════════════════════════════════════════════════════════════════ */
 
 async function initApp() {
@@ -841,14 +1018,18 @@ async function initApp() {
     supabaseClient = window.supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY);
   }
 
+  let sessionData = null;
   try {
-    if (Session && typeof Session.get === 'function') currentUser = Session.get();
-    if (!currentUser && Session && typeof Session.getUser === 'function') currentUser = Session.getUser();
-    if (!currentUser) {
-      const raw = localStorage.getItem(SESSION_KEY);
-      if (raw) { const parsed = JSON.parse(raw); currentUser = parsed.user || parsed; }
-    }
-  } catch (e) { console.error("Session read error:", e); }
+    const raw = localStorage.getItem(SESSION_KEY);
+    if (raw) sessionData = JSON.parse(raw);
+  } catch (e) { console.warn("Could not parse session."); }
+
+  if (sessionData) currentUser = sessionData.user || sessionData;
+
+  // Fallback to the JC Session object if it has a getter
+  if (!currentUser && Session && typeof Session.get === 'function') {
+    currentUser = Session.get();
+  }
 
   if (currentUser) {
     console.log('Sentinel JCompass initialized (v7.5)');
@@ -862,6 +1043,7 @@ async function initApp() {
 
 document.addEventListener('DOMContentLoaded', initApp);
 
+// Make globally available for HTML inline clicks
 window.JC = window.JC || {};
 Object.assign(window.JC, {
   enforceSessionGuard, rebuildApplicationDOMViews, openProfileSettings, openOverdueProjectsModal, openAssignmentModal, openDeploymentModal,
