@@ -1,12 +1,6 @@
 /**
  * ╔══════════════════════════════════════════════════════════════════════╗
  * ║  SENTINEL JOURNALIST'S COMPASS v7.5 (Complete)                       ║
- * ║  · Timezone-safe deadlines (local date parsing)                     ║
- * ║  · String-ID comparison everywhere (UUID-safe)                      ║
- * ║  · Avatar system (upload + display across UI)                       ║
- * ║  · 50+ member scale (staff search, paginated attendance)            ║
- * ║  · Real-time backoff + extra table subscriptions                    ║
- * ║  · Robust Session Initialization                                    ║
  * ╚══════════════════════════════════════════════════════════════════════╝
  */
 
@@ -19,34 +13,26 @@ const SESSION_KEY  = CONFIG.SESSION_KEY;
    SECTION 0: v7.5 UTILITY EXTENSIONS
    ═══════════════════════════════════════════════════════════════════════ */
 
-Utils.initials = (name) => (name || '?')
-  .split(/\s+/).filter(Boolean).map(w => w[0]).join('').substring(0, 2).toUpperCase();
+Utils.initials = (name) => (name || '?').split(/\s+/).filter(Boolean).map(w => w[0]).join('').substring(0, 2).toUpperCase();
 
 Utils.avatarHtml = (user, size = 'md') => {
   if (!user) return '';
   const url = user.avatar_url || user.avatarUrl || '';
   const initials = Utils.initials(user.name);
   if (url) {
-    return '<img class="avatar avatar-' + size + '" src="' + esc(url) +
-      '" alt="' + esc(user.name) + '" loading="lazy" onerror="this.onerror=null;this.replaceWith(Object.assign(document.createElement(\'div\'),{className:\'avatar avatar-' + size + ' avatar-fallback\',textContent:\'' + esc(initials) + '\'}))">';
+    return '<img class="avatar avatar-' + size + '" src="' + esc(url) + '" alt="' + esc(user.name) + '" loading="lazy" onerror="this.onerror=null;this.replaceWith(Object.assign(document.createElement(\'div\'),{className:\'avatar avatar-' + size + ' avatar-fallback\',textContent:\'' + esc(initials) + '\'}))">';
   }
   return '<div class="avatar avatar-' + size + ' avatar-fallback">' + esc(initials) + '</div>';
 };
 
 Utils.findUser = (name) => registeredUsersDB.find(u => u.name === name) || null;
 Utils.avatarByName = (name, size = 'md') => Utils.avatarHtml(Utils.findUser(name), size);
-
-Utils.localDate = (isoDate) => {
-  if (!isoDate) return null;
-  return new Date(isoDate + 'T00:00:00');
-};
-
+Utils.localDate = (isoDate) => !isoDate ? null : new Date(isoDate + 'T00:00:00');
 Utils.daysBetweenLocal = (isoA, isoB) => {
   const a = Utils.localDate(isoA), b = Utils.localDate(isoB);
   if (!a || !b) return null;
   return Math.round((a - b) / 86400000);
 };
-
 Utils.publicUrl = (client, bucket, path) => {
   if (!client) return '';
   const { data } = client.storage.from(bucket).getPublicUrl(path);
@@ -54,40 +40,18 @@ Utils.publicUrl = (client, bucket, path) => {
 };
 
 /* ═══════════════════════════════════════════════════════════════════════
-   SECTION 1: CACHE
+   SECTION 1: CACHE & STATE
    ═══════════════════════════════════════════════════════════════════════ */
 
 const CACHE_KEYS = {
-  projects:         CACHE_PREFIX + 'projects',
-  deployments:      CACHE_PREFIX + 'deployments',
-  assignments:      CACHE_PREFIX + 'assignments',
-  events:           CACHE_PREFIX + 'events',
-  announcements:    CACHE_PREFIX + 'announcements',
-  attendance:       CACHE_PREFIX + 'attendance',
-  sources:          CACHE_PREFIX + 'sources',
-  archiveRequests:  CACHE_PREFIX + 'archive_requests',
-  auditLog:         CACHE_PREFIX + 'audit_log',
+  projects: CACHE_PREFIX + 'projects', deployments: CACHE_PREFIX + 'deployments', assignments: CACHE_PREFIX + 'assignments',
+  events: CACHE_PREFIX + 'events', announcements: CACHE_PREFIX + 'announcements', attendance: CACHE_PREFIX + 'attendance',
+  sources: CACHE_PREFIX + 'sources', archiveRequests: CACHE_PREFIX + 'archive_requests', auditLog: CACHE_PREFIX + 'audit_log',
   dismissedNotices: 'jcompass_dismissed_notices'
 };
 
 const cacheLoad = (key, fb) => Utils.store.get(key, fb);
 const cacheSave = (key, val) => Utils.store.set(key, val);
-
-function wipeLegacyCache() {
-  const keep = [SESSION_KEY, 'jcompass_theme', 'jcompass_mode'];
-  const toRemove = [];
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (!key || !key.startsWith('jcompass_')) continue;
-    if (keep.includes(key) || key.startsWith(CACHE_PREFIX)) continue;
-    toRemove.push(key);
-  }
-  toRemove.forEach(k => Utils.store.del(k));
-}
-
-/* ═══════════════════════════════════════════════════════════════════════
-   SECTION 2: STATE
-   ═══════════════════════════════════════════════════════════════════════ */
 
 let currentUser = null;
 let supabaseClient = null;
@@ -102,21 +66,17 @@ const isAssignable = (role) => role !== 'ADMIN';
 
 const reporterSelection = new Set();
 const assigneeSelection = new Set();
-let newProjectAssignee = '';
 
-function parseAssignees(str) {
-  return (str || '').split(',').map(s => s.trim()).filter(Boolean);
-}
-function isUserAssigned(assigneeField, userName) {
-  if (!userName) return false;
-  const list = parseAssignees(assigneeField).map(n => n.toLowerCase());
-  return list.includes(userName.toLowerCase());
-}
-function renderAssigneeChips(assigneeField) {
-  const list = parseAssignees(assigneeField);
-  if (list.length === 0) return '<span style="color:var(--text-muted);">—</span>';
-  return list.map(n => '<span class="assignee-chip">' + esc(n) + '</span>').join('');
-}
+let projects = cacheLoad(CACHE_KEYS.projects, []);
+let assignments = cacheLoad(CACHE_KEYS.assignments, []);
+let deployments = cacheLoad(CACHE_KEYS.deployments, []);
+let events = cacheLoad(CACHE_KEYS.events, []);
+let announcements = cacheLoad(CACHE_KEYS.announcements, []);
+let attendanceLogs = cacheLoad(CACHE_KEYS.attendance, []);
+let sources = cacheLoad(CACHE_KEYS.sources, []);
+let archiveRequests = cacheLoad(CACHE_KEYS.archiveRequests, []);
+let auditLog = cacheLoad(CACHE_KEYS.auditLog, []);
+let registeredUsersDB = [];
 
 let currentFilter = 'ALL';
 let searchQuery = '';
@@ -128,81 +88,37 @@ let auditSearchQuery = '';
 let activeProfileId = null;
 let activeDeploymentId = null;
 let activeSubmissionId = null;
-
 let attendancePage = 0;
 const ATTENDANCE_PAGE_SIZE = 100;
-
 let staffSearchQuery = '';
 let staffVisibleLimit = 30;
 
-let projects          = cacheLoad(CACHE_KEYS.projects, []);
-let assignments       = cacheLoad(CACHE_KEYS.assignments, []);
-let deployments       = cacheLoad(CACHE_KEYS.deployments, []);
-let events            = cacheLoad(CACHE_KEYS.events, []);
-let announcements     = cacheLoad(CACHE_KEYS.announcements, []);
-let attendanceLogs    = cacheLoad(CACHE_KEYS.attendance, []);
-let sources           = cacheLoad(CACHE_KEYS.sources, []);
-let archiveRequests   = cacheLoad(CACHE_KEYS.archiveRequests, []);
-let registeredUsersDB = [];
-let archivedReports   = [];
-let activitySummaries = [];
-let auditLog          = cacheLoad(CACHE_KEYS.auditLog, []);
-let dismissedNoticeIds = cacheLoad(CACHE_KEYS.dismissedNotices, []);
+function parseAssignees(str) { return (str || '').split(',').map(s => s.trim()).filter(Boolean); }
+function isUserAssigned(assigneeField, userName) {
+  if (!userName) return false;
+  return parseAssignees(assigneeField).map(n => n.toLowerCase()).includes(userName.toLowerCase());
+}
+function renderAssigneeChips(assigneeField) {
+  const list = parseAssignees(assigneeField);
+  if (list.length === 0) return '<span style="color:var(--text-muted);">—</span>';
+  return list.map(n => '<span class="assignee-chip">' + esc(n) + '</span>').join('');
+}
 
 function flushCachedCollections() {
-  cacheSave(CACHE_KEYS.projects, projects);
-  cacheSave(CACHE_KEYS.deployments, deployments);
-  cacheSave(CACHE_KEYS.assignments, assignments);
-  cacheSave(CACHE_KEYS.events, events);
-  cacheSave(CACHE_KEYS.announcements, announcements);
-  cacheSave(CACHE_KEYS.attendance, attendanceLogs);
-  cacheSave(CACHE_KEYS.sources, sources);
-  cacheSave(CACHE_KEYS.archiveRequests, archiveRequests);
-  cacheSave(CACHE_KEYS.auditLog, auditLog);
+  cacheSave(CACHE_KEYS.projects, projects); cacheSave(CACHE_KEYS.deployments, deployments); cacheSave(CACHE_KEYS.assignments, assignments);
+  cacheSave(CACHE_KEYS.events, events); cacheSave(CACHE_KEYS.announcements, announcements); cacheSave(CACHE_KEYS.attendance, attendanceLogs);
+  cacheSave(CACHE_KEYS.sources, sources); cacheSave(CACHE_KEYS.archiveRequests, archiveRequests); cacheSave(CACHE_KEYS.auditLog, auditLog);
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   SECTION 3: AUDIT
-   ═══════════════════════════════════════════════════════════════════════ */
-
-async function logAudit(action, targetType, targetId, targetName, details) {
-  if (!currentUser) return;
-  const entry = {
-    actor: currentUser.name, action, target_type: targetType,
-    target_id: String(targetId || ''), target_name: targetName || '',
-    details: details || ''
-  };
-  if (supabaseClient) {
-    try {
-      const { data, error } = await supabaseClient.from('audit_log').insert(entry).select().single();
-      if (error) throw error;
-      auditLog.unshift({ ...entry, id: data.id, created_at: data.created_at });
-      cacheSave(CACHE_KEYS.auditLog, auditLog);
-      renderAuditLogTable();
-    } catch (err) { console.warn('Audit write failed:', err); }
-  }
-}
-
-/* ═══════════════════════════════════════════════════════════════════════
-   SECTION 4: SYNC
+   SECTION 2: SYNC & REALTIME
    ═══════════════════════════════════════════════════════════════════════ */
 
 async function syncAllDataFromSupabase() {
   if (!supabaseClient) return;
   console.log('🔄 Syncing (parallel)…');
   const token = Session.getToken();
-
-  async function retryOnce(fn, label) {
-    try { return await fn(); }
-    catch (e1) {
-      if (e1 && e1.name === 'AbortError') {
-        await new Promise(r => setTimeout(r, 400));
-        return await fn();
-      }
-      throw e1;
-    }
-  }
-
+  
   const jobs = [
     () => supabaseClient.from('projects').select('*').order('id', { ascending: true }),
     () => supabaseClient.from('deployments').select('*').order('id', { ascending: true }),
@@ -216,91 +132,28 @@ async function syncAllDataFromSupabase() {
     () => supabaseClient.rpc('list_users', { p_token: token })
   ];
 
-  const labels = ['projects','deployments','assignments','events','sources','archive_requests','audit_log','attendance','pings','users'];
-  const results = await Promise.allSettled(jobs.map((fn, i) => retryOnce(fn, labels[i])));
-
+  const results = await Promise.allSettled(jobs.map(fn => fn()));
   const pick = i => results[i].status === 'fulfilled' ? results[i].value : { data: null, error: results[i].reason };
   const b = Utils.bool;
 
-  {
-    const { data, error } = pick(0);
-    if (!error) projects = (data || []).map(p => ({
-      id: p.id, title: p.title, category: p.category, deadline: p.deadline,
-      status: p.status, priority: p.priority, progress: p.progress,
-      reporter: p.reporter || '', notes: p.notes || '', tags: p.tags || '',
-      archived: b(p.archived), created_at: p.created_at,
-      submission_text: p.submission_text || '', submission_file: p.submission_file || '',
-      submitted_by: p.submitted_by || '', submitted_at: p.submitted_at || null, created_by: p.created_by || ''
-    }));
-  }
-  {
-    const { data, error } = pick(1);
-    if (!error) deployments = (data || []).map(d => ({
-      id: d.id, title: d.title, description: d.description || '', location: d.location || '', reporter: d.reporter || '',
-      priority: d.priority || 'MEDIUM', status: d.status || 'ACTIVE', imageData: d.image_data || '', createdBy: d.created_by || '',
-      venue_name: d.venue_name || '', venue_lat: d.venue_lat ?? null, venue_lon: d.venue_lon ?? null, venue_radius: d.venue_radius ?? 150,
-      archived: b(d.archived), created_at: d.created_at
-    }));
-  }
-  {
-    const { data, error } = pick(2);
-    if (!error) assignments = (data || []).map(a => ({
-      id: a.id, title: a.title, assignee: a.assignee || '', description: a.description || '', priority: a.priority || 'MEDIUM',
-      due_date: a.due_date || '', created_by: a.created_by || '', status: a.status || 'PENDING',
-      submission_text: a.submission_text || '', submission_file: a.submission_file || '', submitted_by: a.submitted_by || '', submitted_at: a.submitted_at || null,
-      reviewed_by: a.reviewed_by || '', reviewed_at: a.reviewed_at || null, review_notes: a.review_notes || '', archived: b(a.archived), created_at: a.created_at
-    }));
-  }
-  {
-    const { data, error } = pick(3);
-    if (!error) events = (data || []).map(e => ({ id: e.id, name: e.name, date: e.date, completed: b(e.completed), archived: b(e.archived) }));
-  }
-  {
-    const { data, error } = pick(4);
-    if (!error) sources = (data || []).map(s => ({ id: s.id, name: s.name, beat: s.beat || '', contact: s.contact || '', reliability: s.reliability || 'MEDIUM', notes: s.notes || '', createdBy: s.created_by || 'Unknown' }));
-  }
-  {
-    const { data, error } = pick(5);
-    if (!error) archiveRequests = (data || []).map(r => ({ id: r.id, project_id: r.project_id, project_title: r.project_title || '', requester: r.requester, request_timestamp: r.request_timestamp || '', status: r.status || 'PENDING' }));
-  }
-  {
-    const { data, error } = pick(6);
-    if (!error) auditLog = (data || []).map(a => ({ id: a.id, actor: a.actor, action: a.action, target_type: a.target_type || '', target_id: a.target_id || '', target_name: a.target_name || '', details: a.details || '', created_at: a.created_at }));
-  }
-  {
-    const { data, error } = pick(7);
-    if (!error) attendanceLogs = (data || []).map(row => ({
-      id: 'remote-' + row.id, reporter: row.reporter, role: row.role, date: row.date, time: row.time, lat: row.lat, lon: row.lon,
-      accuracy: row.accuracy, location: row.location, note: row.note || '', timestamp: row.timestamp_iso,
-      check_out_time: row.check_out_time || '', check_out_lat: row.check_out_lat || '', check_out_lon: row.check_out_lon || '', check_out_timestamp: row.check_out_timestamp || '',
-      task_ref: row.task_ref || '', task_ref_id: row.task_ref_id || '', check_type: row.check_type || 'CHECK_IN', session_ref: row.session_ref || null
-    }));
-  }
-  {
-    const { data, error } = pick(8);
-    if (!error) announcements = (data || []).map(row => ({ id: 'remote-' + row.id, sender: row.sender, target: row.target, text: row.message, timestamp: Utils.fmtDate(row.created_at, { month: 'short', day: 'numeric', year: 'numeric' }) }));
-  }
-  {
-    const r = pick(9);
-    if (!r.error && r.data) registeredUsersDB = r.data.map(u => ({
-      id: u.id, name: u.name, role: u.role, code: u.code, avatar_url: u.avatar_url || '',
-      created: u.created_at ? Utils.fmtDate(u.created_at, { month: 'short', day: 'numeric', year: 'numeric' }) : '—'
-    }));
-  }
+  { const { data, error } = pick(0); if (!error) projects = (data || []).map(p => ({ id: p.id, title: p.title, category: p.category, deadline: p.deadline, status: p.status, priority: p.priority, progress: p.progress, reporter: p.reporter || '', notes: p.notes || '', tags: p.tags || '', archived: b(p.archived), created_at: p.created_at, submission_text: p.submission_text || '', submission_file: p.submission_file || '', submitted_by: p.submitted_by || '', submitted_at: p.submitted_at || null, created_by: p.created_by || '' })); }
+  { const { data, error } = pick(1); if (!error) deployments = (data || []).map(d => ({ id: d.id, title: d.title, description: d.description || '', location: d.location || '', reporter: d.reporter || '', priority: d.priority || 'MEDIUM', status: d.status || 'ACTIVE', imageData: d.image_data || '', createdBy: d.created_by || '', venue_name: d.venue_name || '', venue_lat: d.venue_lat ?? null, venue_lon: d.venue_lon ?? null, venue_radius: d.venue_radius ?? 150, archived: b(d.archived), created_at: d.created_at })); }
+  { const { data, error } = pick(2); if (!error) assignments = (data || []).map(a => ({ id: a.id, title: a.title, assignee: a.assignee || '', description: a.description || '', priority: a.priority || 'MEDIUM', due_date: a.due_date || '', created_by: a.created_by || '', status: a.status || 'PENDING', submission_text: a.submission_text || '', submission_file: a.submission_file || '', submitted_by: a.submitted_by || '', submitted_at: a.submitted_at || null, reviewed_by: a.reviewed_by || '', reviewed_at: a.reviewed_at || null, review_notes: a.review_notes || '', archived: b(a.archived), created_at: a.created_at })); }
+  { const { data, error } = pick(3); if (!error) events = (data || []).map(e => ({ id: e.id, name: e.name, date: e.date, completed: b(e.completed), archived: b(e.archived) })); }
+  { const { data, error } = pick(4); if (!error) sources = (data || []).map(s => ({ id: s.id, name: s.name, beat: s.beat || '', contact: s.contact || '', reliability: s.reliability || 'MEDIUM', notes: s.notes || '', createdBy: s.created_by || 'Unknown' })); }
+  { const { data, error } = pick(5); if (!error) archiveRequests = (data || []).map(r => ({ id: r.id, project_id: r.project_id, project_title: r.project_title || '', requester: r.requester, request_timestamp: r.request_timestamp || '', status: r.status || 'PENDING' })); }
+  { const { data, error } = pick(6); if (!error) auditLog = (data || []).map(a => ({ id: a.id, actor: a.actor, action: a.action, target_type: a.target_type || '', target_id: a.target_id || '', target_name: a.target_name || '', details: a.details || '', created_at: a.created_at })); }
+  { const { data, error } = pick(7); if (!error) attendanceLogs = (data || []).map(row => ({ id: 'remote-' + row.id, reporter: row.reporter, role: row.role, date: row.date, time: row.time, lat: row.lat, lon: row.lon, accuracy: row.accuracy, location: row.location, note: row.note || '', timestamp: row.timestamp_iso, check_out_time: row.check_out_time || '', check_out_lat: row.check_out_lat || '', check_out_lon: row.check_out_lon || '', check_out_timestamp: row.check_out_timestamp || '', task_ref: row.task_ref || '', task_ref_id: row.task_ref_id || '', check_type: row.check_type || 'CHECK_IN', session_ref: row.session_ref || null })); }
+  { const { data, error } = pick(8); if (!error) announcements = (data || []).map(row => ({ id: 'remote-' + row.id, sender: row.sender, target: row.target, text: row.message, timestamp: Utils.fmtDate(row.created_at, { month: 'short', day: 'numeric', year: 'numeric' }) })); }
+  { const r = pick(9); if (!r.error && r.data) registeredUsersDB = r.data.map(u => ({ id: u.id, name: u.name, role: u.role, code: u.code, avatar_url: u.avatar_url || '', created: u.created_at ? Utils.fmtDate(u.created_at, { month: 'short', day: 'numeric', year: 'numeric' }) : '—' })); }
 
   flushCachedCollections();
   console.log('✅ Sync complete.');
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
-   SECTION 5: REALTIME
-   ═══════════════════════════════════════════════════════════════════════ */
-
 function debouncedSync() {
   if (_syncDebounceTimer) clearTimeout(_syncDebounceTimer);
-  _syncDebounceTimer = setTimeout(() => {
-    syncAllDataFromSupabase().then(rebuildApplicationDOMViews).catch(console.warn);
-  }, 800);
+  _syncDebounceTimer = setTimeout(() => { syncAllDataFromSupabase().then(rebuildApplicationDOMViews).catch(console.warn); }, 800);
 }
 
 function subscribeRealtime() {
@@ -312,26 +165,17 @@ function subscribeRealtime() {
       const id = 'remote-' + row.id;
       if (announcements.some(a => a.id === id)) return;
       const ann = { id, sender: row.sender, target: row.target, text: row.message, timestamp: Utils.fmtDate(row.created_at, { month: 'short', day: 'numeric', year: 'numeric' }) };
-      announcements.push(ann);
-      flushCachedCollections();
-      generateAnnouncementsStream();
-      notifyIncomingPing(ann);
+      announcements.push(ann); flushCachedCollections(); generateAnnouncementsStream(); notifyIncomingPing(ann);
     })
     .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'pings' }, ({ old }) => {
-      announcements = announcements.filter(a => a.id !== 'remote-' + old.id);
-      flushCachedCollections();
-      generateAnnouncementsStream();
+      announcements = announcements.filter(a => a.id !== 'remote-' + old.id); flushCachedCollections(); generateAnnouncementsStream();
     })
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'assignments' }, ({ new: row }) => {
-      if (isUserAssigned(row.assignee, currentUser.name) && row.created_by !== currentUser.name && window.JC.showAssignPopup) {
-        window.JC.showAssignPopup('New task assigned', row.title, 'assignments');
-      }
+      if (isUserAssigned(row.assignee, currentUser.name) && row.created_by !== currentUser.name && window.JC.showAssignPopup) window.JC.showAssignPopup('New task assigned', row.title, 'assignments');
       debouncedSync();
     })
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'projects' }, ({ new: row }) => {
-      if (row.reporter === currentUser.name && window.JC.showAssignPopup) {
-        window.JC.showAssignPopup('New project assigned', row.title, 'dashboard');
-      }
+      if (row.reporter === currentUser.name && window.JC.showAssignPopup) window.JC.showAssignPopup('New project assigned', row.title, 'dashboard');
       debouncedSync();
     })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'projects' }, () => debouncedSync())
@@ -340,19 +184,12 @@ function subscribeRealtime() {
     .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'attendance' }, ({ new: row }) => {
       const id = 'remote-' + row.id;
       if (attendanceLogs.some(a => a.id === id)) return;
-      attendanceLogs.unshift({
-        id, reporter: row.reporter, role: row.role, date: row.date, time: row.time, lat: row.lat, lon: row.lon,
-        accuracy: row.accuracy, location: row.location, note: row.note || '', timestamp: row.timestamp_iso,
-        check_out_time: row.check_out_time || '', check_out_lat: row.check_out_lat || '', check_out_lon: row.check_out_lon || '', check_out_timestamp: row.check_out_timestamp || '',
-        task_ref: row.task_ref || '', task_ref_id: row.task_ref_id || '', check_type: row.check_type || 'CHECK_IN', session_ref: row.session_ref || null
-      });
+      attendanceLogs.unshift({ id, reporter: row.reporter, role: row.role, date: row.date, time: row.time, lat: row.lat, lon: row.lon, accuracy: row.accuracy, location: row.location, note: row.note || '', timestamp: row.timestamp_iso, check_out_time: row.check_out_time || '', check_out_lat: row.check_out_lat || '', check_out_lon: row.check_out_lon || '', check_out_timestamp: row.check_out_timestamp || '', task_ref: row.task_ref || '', task_ref_id: row.task_ref_id || '', check_type: row.check_type || 'CHECK_IN', session_ref: row.session_ref || null });
       flushCachedCollections(); renderAttendanceTable(false); updateAttendanceStats(); updateAttendanceButtons();
     })
     .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'attendance' }, ({ new: row }) => {
       const idx = attendanceLogs.findIndex(a => a.id === 'remote-' + row.id);
-      if (idx >= 0) Object.assign(attendanceLogs[idx], {
-        check_out_time: row.check_out_time || '', check_out_lat: row.check_out_lat || '', check_out_lon: row.check_out_lon || '', check_out_timestamp: row.check_out_timestamp || ''
-      });
+      if (idx >= 0) Object.assign(attendanceLogs[idx], { check_out_time: row.check_out_time || '', check_out_lat: row.check_out_lat || '', check_out_lon: row.check_out_lon || '', check_out_timestamp: row.check_out_timestamp || '' });
       flushCachedCollections(); renderAttendanceTable(false); updateAttendanceStats(); updateAttendanceButtons();
     })
     .subscribe(status => {
@@ -366,1012 +203,422 @@ function subscribeRealtime() {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   SECTION 6: NOTIFICATIONS
+   SECTION 3: INIT & AUDIT
    ═══════════════════════════════════════════════════════════════════════ */
 
 let _toastTimer = null;
 function triggerNotificationToast(msg) {
-  const t = document.getElementById('toast');
-  if (!t) return;
-  t.innerText = msg;
-  t.classList.add('active');
+  const t = document.getElementById('toast'); if (!t) return;
+  t.innerText = msg; t.classList.add('active');
   if (_toastTimer) clearTimeout(_toastTimer);
   _toastTimer = setTimeout(() => { t.classList.remove('active'); _toastTimer = null; }, 3000);
 }
 
 function notifyIncomingPing(ann) {
   if (!currentUser) return;
-  const isPingedToMe = ann.target === currentUser.name;
-  const isBroadcastAll = ann.target === 'ALL';
+  const isPingedToMe = ann.target === currentUser.name, isBroadcastAll = ann.target === 'ALL';
   if (!isPingedToMe && !isBroadcastAll) return;
   if (ann.sender === currentUser.name) return;
-
   const title = isBroadcastAll ? 'Sentinel JCompass — Announcement' : 'Sentinel JCompass — Direct Message';
   const body = ann.sender + ': ' + ann.text;
-
   if (('Notification' in window) && Notification.permission === 'granted' && document.hidden) {
     const n = new Notification(title, { body, icon: 'favicon.ico' });
     n.onclick = () => { window.focus(); n.close(); };
-  } else {
-    triggerNotificationToast(body);
-  }
+  } else { triggerNotificationToast(body); }
 }
 
 async function dispatchPing(sender, target, text) {
   if (!supabaseClient) { triggerNotificationToast('Backend unavailable.'); return; }
-  try {
-    const { error } = await supabaseClient.from('pings').insert({ sender, target, message: text });
-    if (error) throw error;
-  } catch (err) { triggerNotificationToast('Failed: ' + err.message); return; }
-  if (typeof sendPushNotification === 'function') {
-    if (target === 'ALL') sendPushNotification('📰 Announcement', sender + ': ' + text);
-    else sendPushNotification('📌 Message from ' + sender, text, target);
-  }
+  try { const { error } = await supabaseClient.from('pings').insert({ sender, target, message: text }); if (error) throw error; } catch (err) { triggerNotificationToast('Failed: ' + err.message); return; }
+  if (typeof sendPushNotification === 'function') { if (target === 'ALL') sendPushNotification('📰 Announcement', sender + ': ' + text); else sendPushNotification('📌 Message from ' + sender, text, target); }
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
-   SECTION 7: SESSION / PERMISSIONS
-   ═══════════════════════════════════════════════════════════════════════ */
+async function logAudit(action, targetType, targetId, targetName, details) {
+  if (!currentUser) return;
+  const entry = { actor: currentUser.name, action, target_type: targetType, target_id: String(targetId || ''), target_name: targetName || '', details: details || '' };
+  if (supabaseClient) {
+    try { const { data, error } = await supabaseClient.from('audit_log').insert(entry).select().single(); if (error) throw error; auditLog.unshift({ ...entry, id: data.id, created_at: data.created_at }); cacheSave(CACHE_KEYS.auditLog, auditLog); renderAuditLogTable(); } catch (err) { console.warn('Audit write failed:', err); }
+  }
+}
 
 async function enforceSessionGuard() {
   if (!currentUser) return;
   document.body.setAttribute('data-user-clearance', currentUser.role);
-
   try { await syncAllDataFromSupabase(); } catch (err) { console.error('Sync failed:', err); }
-
-  evaluateClearancePermissions();
-  rebuildApplicationDOMViews();
-  subscribeRealtime();
+  evaluateClearancePermissions(); rebuildApplicationDOMViews(); subscribeRealtime();
 }
 
 function evaluateClearancePermissions() {
   if (!currentUser) return;
-  const tLabel = document.getElementById('displayName');
-  const tRole  = document.getElementById('displayRole');
-  const aBadge = document.getElementById('avatarBadgeIcon');
-  if (tLabel) tLabel.innerText = currentUser.name;
-  if (tRole)  tRole.innerText  = currentUser.role;
+  const tLabel = document.getElementById('displayName'), tRole  = document.getElementById('displayRole'), aBadge = document.getElementById('avatarBadgeIcon');
+  if (tLabel) tLabel.innerText = currentUser.name; if (tRole)  tRole.innerText  = currentUser.role;
   if (aBadge) {
     aBadge.innerHTML = Utils.avatarHtml(registeredUsersDB.find(u => u.name === currentUser.name) || { name: currentUser.name }, 'sm');
-    aBadge.style.cursor = 'pointer';
-    aBadge.title = 'Profile settings';
-    aBadge.onclick = openProfileSettings;
+    aBadge.style.cursor = 'pointer'; aBadge.title = 'Profile settings'; aBadge.onclick = openProfileSettings;
   }
-
   const showAdminNav = isPrivileged();
   document.querySelectorAll('.admin-only-nav').forEach(el => { el.style.display = showAdminNav ? '' : 'none'; });
   document.querySelectorAll('[data-admin-only]').forEach(el => { el.style.display = isAdmin() ? '' : 'none'; });
-
-  const staffCard = document.getElementById('statStaffCountParent');
-  if (staffCard) staffCard.style.display = showAdminNav ? '' : 'none';
-
+  const staffCard = document.getElementById('statStaffCountParent'); if (staffCard) staffCard.style.display = showAdminNav ? '' : 'none';
   const pingSelect = document.getElementById('announcePingTarget');
   if (pingSelect) {
     pingSelect.innerHTML = '<option value="ALL">Send to All</option>';
-    registeredUsersDB.forEach(u => {
-      if (isAssignable(u.role)) {
-        const opt = document.createElement('option');
-        opt.value = u.name; opt.textContent = 'Message: ' + u.name;
-        pingSelect.appendChild(opt);
-      }
-    });
+    registeredUsersDB.forEach(u => { if (isAssignable(u.role)) { const opt = document.createElement('option'); opt.value = u.name; opt.textContent = 'Message: ' + u.name; pingSelect.appendChild(opt); } });
   }
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
-   SECTION 8: MASTER REBUILD
-   ═══════════════════════════════════════════════════════════════════════ */
-
 function rebuildApplicationDOMViews() {
-  generateDashboardStats();
-  populateAttendanceTaskRefs();
-  generateProjectDashboard();
-  generateAnnouncementsStream();
-  generateStaffDirectory();
-  generateDeploymentsGrid();
-  generateAssignmentsGrid();
-  generateEventsTrackerChecklist();
-  generateDeadlineCalendarGrid();
-  initAttendancePage();
-  generateArchiveGrid();
-  generateArchivedAssignmentsGrid();
-  generateArchivedDeploymentsGrid();
-  renderArchiveRequestsPanel();
-  generateArchiveReportsGrid();
-  generateActivitySummaryGrid();
-  generateSourcesGrid();
-  generateUsersTable();
-  generateNotificationBar();
-  renderAuditLogTable();
-  injectAdminClearButtons();
+  generateDashboardStats(); populateAttendanceTaskRefs(); generateProjectDashboard(); generateAnnouncementsStream(); generateStaffDirectory();
+  generateDeploymentsGrid(); generateAssignmentsGrid(); generateEventsTrackerChecklist(); generateDeadlineCalendarGrid(); initAttendancePage();
+  generateArchiveGrid(); generateArchivedAssignmentsGrid(); generateArchivedDeploymentsGrid(); renderArchiveRequestsPanel(); generateArchiveReportsGrid();
+  generateActivitySummaryGrid(); generateSourcesGrid(); generateUsersTable(); generateNotificationBar(); renderAuditLogTable(); injectAdminClearButtons();
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   SECTION 9: DASHBOARD STATS
+   SECTION 4: DASHBOARD & PROJECTS
    ═══════════════════════════════════════════════════════════════════════ */
 
 function generateDashboardStats() {
-  const todayIso = Utils.todayLocalISO();
-  const active = projects.filter(p => !p.archived);
-  const overdue = active.filter(p => {
-    if (!p.deadline || p.status === 'FILED' || p.status === 'PUBLISHED') return false;
-    return p.deadline < todayIso;
-  });
-  const dueSoon = active.filter(p => {
-    if (!p.deadline || p.status === 'FILED' || p.status === 'PUBLISHED') return false;
-    const diff = Utils.daysBetweenLocal(p.deadline, todayIso);
-    return diff !== null && diff >= 0 && diff <= 3;
-  });
-  const staffCount = registeredUsersDB.filter(u => u.role === 'STAFF').length;
-  const todayCheckins = attendanceLogs.filter(l => l.date === todayIso && (l.check_type || 'CHECK_IN') === 'CHECK_IN').length;
-
+  const todayIso = Utils.todayLocalISO(); const active = projects.filter(p => !p.archived);
+  const overdue = active.filter(p => { if (!p.deadline || p.status === 'FILED' || p.status === 'PUBLISHED') return false; return p.deadline < todayIso; });
+  const dueSoon = active.filter(p => { if (!p.deadline || p.status === 'FILED' || p.status === 'PUBLISHED') return false; const diff = Utils.daysBetweenLocal(p.deadline, todayIso); return diff !== null && diff >= 0 && diff <= 3; });
+  const staffCount = registeredUsersDB.filter(u => u.role === 'STAFF').length; const todayCheckins = attendanceLogs.filter(l => l.date === todayIso && (l.check_type || 'CHECK_IN') === 'CHECK_IN').length;
   const set = (id, val) => { const el = document.getElementById(id); if (el) el.innerText = val; };
-  set('statActiveProjects', active.length);
-  set('statOverdue', overdue.length);
-  set('statDueSoon', dueSoon.length);
-  set('statStaffCount', staffCount);
-  set('statTodayCheckins', todayCheckins);
+  set('statActiveProjects', active.length); set('statOverdue', overdue.length); set('statDueSoon', dueSoon.length); set('statStaffCount', staffCount); set('statTodayCheckins', todayCheckins);
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
-   SECTION 10: PROJECTS
-   ═══════════════════════════════════════════════════════════════════════ */
-
 function formatCreatedBy(item) {
-  if (!item) return '';
-  const name = item.creator || item.createdBy || item.created_by || '';
-  if (!name) return '';
+  if (!item) return ''; const name = item.creator || item.createdBy || item.created_by || ''; if (!name) return '';
   const date = item.created_at ? Utils.fmtDate(item.created_at, { month: 'short', day: 'numeric', year: 'numeric' }) : '';
   return '<div class="card-creator-footer">👤 Created by <b>' + esc(name) + '</b>' + (date ? ' • ' + esc(date) : '') + '</div>';
 }
 
 function generateProjectDashboard() {
-  const container = document.getElementById('projectGrid');
-  if (!container) return;
-  container.innerHTML = '';
-
-  const subset = projects.filter(item => {
-    if (item.archived) return false;
-    const matchesFilter = (currentFilter === 'ALL' || item.category === currentFilter);
-    const matchesSearch = (item.title || '').toLowerCase().includes(searchQuery.toLowerCase());
-    return matchesFilter && matchesSearch;
-  });
-
-  if (subset.length === 0) {
-    container.innerHTML = '<div class="card" style="grid-column:1/-1; text-align:center; color:var(--text-muted);">No projects found.</div>';
-    return;
-  }
-
+  const container = document.getElementById('projectGrid'); if (!container) return; container.innerHTML = '';
+  const subset = projects.filter(item => { if (item.archived) return false; const matchesFilter = (currentFilter === 'ALL' || item.category === currentFilter); const matchesSearch = (item.title || '').toLowerCase().includes(searchQuery.toLowerCase()); return matchesFilter && matchesSearch; });
+  if (subset.length === 0) { container.innerHTML = '<div class="card" style="grid-column:1/-1; text-align:center; color:var(--text-muted);">No projects found.</div>'; return; }
   subset.forEach(p => {
-    const card = document.createElement('div');
-    card.className = 'card card-interactive';
-    let statusClass = 'status-active';
-    if (p.status === 'IN REVIEW') statusClass = 'status-review';
-    if (p.status === 'FILED') statusClass = 'status-filed';
-    if (p.status === 'ON HOLD') statusClass = 'status-on-hold';
-    if (p.status === 'PUBLISHED') statusClass = 'status-published';
-
+    const card = document.createElement('div'); card.className = 'card card-interactive';
+    let statusClass = 'status-active'; if (p.status === 'IN REVIEW') statusClass = 'status-review'; if (p.status === 'FILED') statusClass = 'status-filed'; if (p.status === 'ON HOLD') statusClass = 'status-on-hold'; if (p.status === 'PUBLISHED') statusClass = 'status-published';
     const tagsHtml = p.tags ? p.tags.split(',').filter(t => t.trim()).map(t => '<span class="card-tag">' + esc(t.trim()) + '</span>').join('') : '';
     const reporterHtml = p.reporter ? '<div class="card-reporter-chip">' + Utils.avatarByName(p.reporter, 'sm') + '<span>' + esc(p.reporter) + '</span></div>' : '';
-
-    card.innerHTML =
-      '<div style="display:flex;justify-content:space-between;"><div class="card-category">' + esc(p.category || '') + '</div><span style="font-size:0.7rem;font-weight:800;">' + esc(p.priority || 'MEDIUM') + '</span></div>' +
-      '<div class="card-title">' + esc(p.title) + '</div>' + reporterHtml + (tagsHtml ? '<div class="card-tags">' + tagsHtml + '</div>' : '') +
-      '<div class="card-meta"><span>📅 ' + esc(p.deadline || '—') + '</span><span class="status-badge ' + statusClass + '">' + esc(p.status || 'ACTIVE') + '</span></div>' +
-      '<div class="card-actions"><button class="card-action-btn profile-btn" data-id="' + esc(p.id) + '" type="button">📋 View Details</button></div>' + formatCreatedBy({ creator: p.created_by, created_at: p.created_at });
+    card.innerHTML = '<div style="display:flex;justify-content:space-between;"><div class="card-category">' + esc(p.category || '') + '</div><span style="font-size:0.7rem;font-weight:800;">' + esc(p.priority || 'MEDIUM') + '</span></div>' + '<div class="card-title">' + esc(p.title) + '</div>' + reporterHtml + (tagsHtml ? '<div class="card-tags">' + tagsHtml + '</div>' : '') + '<div class="card-meta"><span>📅 ' + esc(p.deadline || '—') + '</span><span class="status-badge ' + statusClass + '">' + esc(p.status || 'ACTIVE') + '</span></div>' + '<div class="card-actions"><button class="card-action-btn profile-btn" data-id="' + esc(p.id) + '" type="button">📋 View Details</button></div>' + formatCreatedBy({ creator: p.created_by, created_at: p.created_at });
     container.appendChild(card);
   });
-
-  container.querySelectorAll('.profile-btn').forEach(btn => {
-    btn.addEventListener('click', (e) => { e.stopPropagation(); openProjectProfile(btn.dataset.id); });
-  });
+  container.querySelectorAll('.profile-btn').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); openProjectProfile(btn.dataset.id); }));
 }
 
 function openProjectProfile(projectId) {
-  const p = projects.find(x => String(x.id) === String(projectId));
-  if (!p) return;
-  activeProfileId = p.id;
-
-  document.getElementById('profileModalCategory').innerText = p.category || '';
-  document.getElementById('profileModalTitle').innerText = p.title;
-  document.getElementById('profileModalStatus').innerText = p.status;
-  document.getElementById('profileModalDeadline').innerText = p.deadline || '—';
-  document.getElementById('profileProgressBar').style.width = (p.progress || 0) + '%';
-  document.getElementById('profileProgressLabel').innerText = (p.progress || 0) + '%';
-  document.getElementById('profileProgressInput').value = p.progress || 0;
-  populateProfileReporterSelect(p.reporter || '');
-  document.getElementById('profileNotes').value = p.notes || '';
-  document.getElementById('profileTags').value = p.tags || '';
-  document.getElementById('profileStatusSelect').value = p.status || 'ACTIVE';
-
+  const p = projects.find(x => String(x.id) === String(projectId)); if (!p) return; activeProfileId = p.id;
+  document.getElementById('profileModalCategory').innerText = p.category || ''; document.getElementById('profileModalTitle').innerText = p.title; document.getElementById('profileModalStatus').innerText = p.status; document.getElementById('profileModalDeadline').innerText = p.deadline || '—';
+  document.getElementById('profileProgressBar').style.width = (p.progress || 0) + '%'; document.getElementById('profileProgressLabel').innerText = (p.progress || 0) + '%'; document.getElementById('profileProgressInput').value = p.progress || 0;
+  populateProfileReporterSelect(p.reporter || ''); document.getElementById('profileNotes').value = p.notes || ''; document.getElementById('profileTags').value = p.tags || ''; document.getElementById('profileStatusSelect').value = p.status || 'ACTIVE';
   document.querySelectorAll('.priority-select-btn').forEach(btn => { btn.classList.toggle('active', btn.dataset.priority === (p.priority || 'MEDIUM')); });
-
-  const subInfo = document.getElementById('profileSubmissionInfo');
-  const subBtn = document.getElementById('profileSubmitOutputBtn');
+  const subInfo = document.getElementById('profileSubmissionInfo'), subBtn = document.getElementById('profileSubmitOutputBtn');
   if (subInfo && subBtn) {
     if (p.submitted_by) {
-      subInfo.innerHTML =
-        '<div style="color:#9ae6b4; font-weight:600;">✓ Submitted by ' + esc(p.submitted_by) + '</div>' +
-        '<div style="font-size:0.78rem; color:var(--text-muted); margin-top:0.25rem;">' + esc(Utils.fmtDateTime(p.submitted_at)) + '</div>' +
-        (p.submission_text ? '<div style="margin-top:0.5rem; background:rgba(0,0,0,0.2); padding:0.6rem; border-radius:6px; white-space:pre-line; font-size:0.82rem;">' + esc(p.submission_text) + '</div>' : '') +
-        (p.submission_file ? '<div style="margin-top:0.5rem;"><a href="#" data-download-file="' + esc(p.submission_file) + '" class="btn btn-ghost" style="font-size:0.78rem; text-decoration:none;">⬇ Download Attachment</a></div>' : '');
+      subInfo.innerHTML = '<div style="color:#9ae6b4; font-weight:600;">✓ Submitted by ' + esc(p.submitted_by) + '</div>' + '<div style="font-size:0.78rem; color:var(--text-muted); margin-top:0.25rem;">' + esc(Utils.fmtDateTime(p.submitted_at)) + '</div>' + (p.submission_text ? '<div style="margin-top:0.5rem; background:rgba(0,0,0,0.2); padding:0.6rem; border-radius:6px; white-space:pre-line; font-size:0.82rem;">' + esc(p.submission_text) + '</div>' : '') + (p.submission_file ? '<div style="margin-top:0.5rem;"><a href="#" data-download-file="' + esc(p.submission_file) + '" class="btn btn-ghost" style="font-size:0.78rem; text-decoration:none;">⬇ Download Attachment</a></div>' : '');
       subBtn.innerText = '🔄 Update Output';
-    } else {
-      subInfo.textContent = 'No output submitted yet.'; subBtn.innerText = '📤 Submit Output';
-    }
-
-    subInfo.querySelectorAll('[data-download-file]').forEach(a => {
-      a.addEventListener('click', async (e) => {
-        e.preventDefault();
-        const url = await Utils.signedUrl(supabaseClient, CONFIG.STORAGE_BUCKET, a.dataset.downloadFile);
-        if (url) window.open(url, '_blank');
-        else triggerNotificationToast('Could not generate download link.');
-      });
-    });
-
+    } else { subInfo.textContent = 'No output submitted yet.'; subBtn.innerText = '📤 Submit Output'; }
+    subInfo.querySelectorAll('[data-download-file]').forEach(a => { a.addEventListener('click', async (e) => { e.preventDefault(); const url = await Utils.signedUrl(supabaseClient, CONFIG.STORAGE_BUCKET, a.dataset.downloadFile); if (url) window.open(url, '_blank'); else triggerNotificationToast('Could not generate download link.'); }); });
     const isAssigned = p.reporter && p.reporter.toLowerCase() === currentUser.name.toLowerCase();
     if (isAssigned) { subBtn.style.display = ''; subBtn.onclick = () => openProjectSubmissionModal(p.id); } 
-    else {
-      subBtn.style.display = 'none';
-      if (!p.submitted_by) subInfo.innerHTML = '<div style="background:rgba(139,92,246,0.15); border:1px solid rgba(139,92,246,0.4); border-radius:8px; padding:0.7rem 0.9rem; font-size:0.82rem; color:#ddd6fe;">🔒 Only <b>' + esc(p.reporter || 'the assigned member') + '</b> can submit output for this project.</div>';
-    }
+    else { subBtn.style.display = 'none'; if (!p.submitted_by) subInfo.innerHTML = '<div style="background:rgba(139,92,246,0.15); border:1px solid rgba(139,92,246,0.4); border-radius:8px; padding:0.7rem 0.9rem; font-size:0.82rem; color:#ddd6fe;">🔒 Only <b>' + esc(p.reporter || 'the assigned member') + '</b> can submit output for this project.</div>'; }
   }
-
-  applyProfilePermissions(p);
-  document.getElementById('projectProfileModal').classList.add('active');
+  applyProfilePermissions(p); document.getElementById('projectProfileModal').classList.add('active');
 }
 
 function applyProfilePermissions(p) {
-  const canEdit = isPrivileged();
-  const archiveBtn  = document.getElementById('profileArchiveBtn');
-  const deleteBtn   = document.getElementById('profileDeleteBtn');
-  const requestBtn  = document.getElementById('profileRequestArchiveBtn');
-  const staffNotice = document.getElementById('profileStaffNotice');
-  const saveBtn     = document.getElementById('profileSaveBtn');
-
-  if (archiveBtn)  archiveBtn.style.display  = canEdit ? '' : 'none';
-  if (deleteBtn)   deleteBtn.style.display   = canEdit ? '' : 'none';
-  if (saveBtn)     saveBtn.style.display     = canEdit ? '' : 'none';
-  if (staffNotice) staffNotice.style.display = canEdit ? 'none' : 'flex';
-
+  const canEdit = isPrivileged(), archiveBtn = document.getElementById('profileArchiveBtn'), deleteBtn = document.getElementById('profileDeleteBtn'), requestBtn = document.getElementById('profileRequestArchiveBtn'), staffNotice = document.getElementById('profileStaffNotice'), saveBtn = document.getElementById('profileSaveBtn');
+  if (archiveBtn) archiveBtn.style.display = canEdit ? '' : 'none'; if (deleteBtn) deleteBtn.style.display = canEdit ? '' : 'none'; if (saveBtn) saveBtn.style.display = canEdit ? '' : 'none'; if (staffNotice) staffNotice.style.display = canEdit ? 'none' : 'flex';
   ['profileProgressInput','profileAssignedReporter','profileNotes','profileTags','profileStatusSelect'].forEach(id => { const el = document.getElementById(id); if (el) el.disabled = !canEdit; });
-
-  document.querySelectorAll('.priority-select-btn').forEach(btn => {
-    btn.disabled = !canEdit; btn.style.cursor = canEdit ? 'pointer' : 'not-allowed'; btn.style.opacity = canEdit ? '1' : '0.5';
-  });
-
+  document.querySelectorAll('.priority-select-btn').forEach(btn => { btn.disabled = !canEdit; btn.style.cursor = canEdit ? 'pointer' : 'not-allowed'; btn.style.opacity = canEdit ? '1' : '0.5'; });
   if (requestBtn) {
     if (canEdit) requestBtn.style.display = 'none';
-    else {
-      const hasPending = archiveRequests.some(r => String(r.project_id) === String(p.id) && r.requester === currentUser.name && r.status === 'PENDING');
-      requestBtn.style.display = '';
-      if (hasPending) { requestBtn.disabled = true; requestBtn.innerText = '⏳ Request Pending'; }
-      else { requestBtn.disabled = false; requestBtn.innerText = '📤 Request Archive'; }
-    }
+    else { const hasPending = archiveRequests.some(r => String(r.project_id) === String(p.id) && r.requester === currentUser.name && r.status === 'PENDING'); requestBtn.style.display = ''; if (hasPending) { requestBtn.disabled = true; requestBtn.innerText = '⏳ Request Pending'; } else { requestBtn.disabled = false; requestBtn.innerText = '📤 Request Archive'; } }
   }
 }
 
 async function saveProjectProfile() {
-  const p = projects.find(x => String(x.id) === String(activeProfileId));
-  if (!p) return;
-  if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; }
-  const activePriorityBtn = document.querySelector('.priority-select-btn.active');
-  const priority = activePriorityBtn ? activePriorityBtn.dataset.priority : 'MEDIUM';
-  const updates = {
-    progress: parseInt(document.getElementById('profileProgressInput').value, 10) || 0,
-    reporter: document.getElementById('profileAssignedReporter').value.trim(),
-    notes: document.getElementById('profileNotes').value.trim(),
-    tags: document.getElementById('profileTags').value.trim(),
-    status: document.getElementById('profileStatusSelect').value,
-    priority
-  };
-  if (supabaseClient) {
-    try {
-      const { data, error } = await supabaseClient.from('projects').update(updates).eq('id', p.id).select();
-      if (error) throw error;
-      if (!data || data.length === 0) throw new Error('Update blocked.');
-    } catch (err) { triggerNotificationToast('Backend error: ' + err.message); return; }
-  }
-  Object.assign(p, updates);
-  await logAudit('update_project', 'project', p.id, p.title, 'Progress: ' + updates.progress + '%, Status: ' + updates.status);
-  flushCachedCollections(); rebuildApplicationDOMViews();
-  document.getElementById('projectProfileModal').classList.remove('active');
-  triggerNotificationToast('✓ Project saved.');
+  const p = projects.find(x => String(x.id) === String(activeProfileId)); if (!p) return; if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; }
+  const activePriorityBtn = document.querySelector('.priority-select-btn.active'); const priority = activePriorityBtn ? activePriorityBtn.dataset.priority : 'MEDIUM';
+  const updates = { progress: parseInt(document.getElementById('profileProgressInput').value, 10) || 0, reporter: document.getElementById('profileAssignedReporter').value.trim(), notes: document.getElementById('profileNotes').value.trim(), tags: document.getElementById('profileTags').value.trim(), status: document.getElementById('profileStatusSelect').value, priority };
+  if (supabaseClient) { try { const { data, error } = await supabaseClient.from('projects').update(updates).eq('id', p.id).select(); if (error) throw error; if (!data || data.length === 0) throw new Error('Update blocked.'); } catch (err) { triggerNotificationToast('Backend error: ' + err.message); return; } }
+  Object.assign(p, updates); await logAudit('update_project', 'project', p.id, p.title, 'Progress: ' + updates.progress + '%, Status: ' + updates.status);
+  flushCachedCollections(); rebuildApplicationDOMViews(); document.getElementById('projectProfileModal').classList.remove('active'); triggerNotificationToast('✓ Project saved.');
 }
 
 async function archiveProject(projectId) {
-  if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; }
-  const p = projects.find(x => String(x.id) === String(projectId));
-  if (!p) return;
-  if (!confirm('Archive "' + p.title + '"?')) return;
-  if (supabaseClient) {
-    try { const { data, error } = await supabaseClient.from('projects').update({ archived: true }).eq('id', p.id).select(); if (error) throw error; if (!data || data.length === 0) throw new Error('Update blocked.'); } 
-    catch (err) { triggerNotificationToast('Archive failed: ' + err.message); return; }
-  }
-  p.archived = true;
-  await logAudit('archive_project', 'project', p.id, p.title, 'Moved to archive');
-  flushCachedCollections(); document.getElementById('projectProfileModal').classList.remove('active');
-  rebuildApplicationDOMViews(); triggerNotificationToast('✓ Project archived.');
+  if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; } const p = projects.find(x => String(x.id) === String(projectId)); if (!p) return; if (!confirm('Archive "' + p.title + '"?')) return;
+  if (supabaseClient) { try { const { data, error } = await supabaseClient.from('projects').update({ archived: true }).eq('id', p.id).select(); if (error) throw error; if (!data || data.length === 0) throw new Error('Update blocked.'); } catch (err) { triggerNotificationToast('Archive failed: ' + err.message); return; } }
+  p.archived = true; await logAudit('archive_project', 'project', p.id, p.title, 'Moved to archive'); flushCachedCollections(); document.getElementById('projectProfileModal').classList.remove('active'); rebuildApplicationDOMViews(); triggerNotificationToast('✓ Project archived.');
 }
 
 async function deleteProject(projectId) {
-  if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; }
-  const p = projects.find(x => String(x.id) === String(projectId));
-  if (!p) return;
-  if (!confirm('Permanently delete "' + p.title + '"?')) return;
-  if (supabaseClient) {
-    try { const { data, error } = await supabaseClient.from('projects').delete().eq('id', p.id).select(); if (error) throw error; if (!data || data.length === 0) throw new Error('Delete blocked.'); } 
-    catch (err) { triggerNotificationToast('Delete failed: ' + err.message); return; }
-  }
-  projects = projects.filter(x => String(x.id) !== String(p.id));
-  await logAudit('delete_project', 'project', p.id, p.title, 'Permanently deleted');
-  flushCachedCollections(); document.getElementById('projectProfileModal').classList.remove('active');
-  rebuildApplicationDOMViews(); triggerNotificationToast('✓ Project deleted.');
+  if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; } const p = projects.find(x => String(x.id) === String(projectId)); if (!p) return; if (!confirm('Permanently delete "' + p.title + '"?')) return;
+  if (supabaseClient) { try { const { data, error } = await supabaseClient.from('projects').delete().eq('id', p.id).select(); if (error) throw error; if (!data || data.length === 0) throw new Error('Delete blocked.'); } catch (err) { triggerNotificationToast('Delete failed: ' + err.message); return; } }
+  projects = projects.filter(x => String(x.id) !== String(p.id)); await logAudit('delete_project', 'project', p.id, p.title, 'Permanently deleted'); flushCachedCollections(); document.getElementById('projectProfileModal').classList.remove('active'); rebuildApplicationDOMViews(); triggerNotificationToast('✓ Project deleted.');
 }
-
-/* ═══════════════════════════════════════════════════════════════════════
-   SECTION 10b: OVERDUE PROJECTS
-   ═══════════════════════════════════════════════════════════════════════ */
 
 function ensureOverdueModal() {
   if (document.getElementById('overdueProjectsModal')) return;
-  const html = `
-    <div class="modal-overlay" id="overdueProjectsModal">
-      <div class="modal" style="max-width:720px; width:95vw;">
-        <div class="modal-header">
-          <div style="display:flex;flex-direction:column;gap:0.25rem;">
-            <div class="card-category" style="color:#fc8181;">⚠️ OVERDUE PROJECTS</div>
-            <h2 class="modal-title">Needs Attention</h2>
-          </div>
-          <button class="modal-close" data-close="overdueProjectsModal" type="button">✕</button>
-        </div>
-        <div class="modal-body" id="overdueProjectsBody" style="gap:0.85rem;"></div>
-        <div class="modal-footer"><button class="btn btn-ghost" data-close="overdueProjectsModal" type="button">Close</button></div>
-      </div>
-    </div>
-  `;
-  document.body.insertAdjacentHTML('beforeend', html);
-  document.querySelectorAll('[data-close="overdueProjectsModal"]').forEach(btn => {
-    btn.addEventListener('click', () => document.getElementById('overdueProjectsModal').classList.remove('active'));
-  });
+  const html = `<div class="modal-overlay" id="overdueProjectsModal"><div class="modal" style="max-width:720px; width:95vw;"><div class="modal-header"><div style="display:flex;flex-direction:column;gap:0.25rem;"><div class="card-category" style="color:#fc8181;">⚠️ OVERDUE PROJECTS</div><h2 class="modal-title">Needs Attention</h2></div><button class="modal-close" data-close="overdueProjectsModal" type="button">✕</button></div><div class="modal-body" id="overdueProjectsBody" style="gap:0.85rem;"></div><div class="modal-footer"><button class="btn btn-ghost" data-close="overdueProjectsModal" type="button">Close</button></div></div></div>`;
+  document.body.insertAdjacentHTML('beforeend', html); document.querySelectorAll('[data-close="overdueProjectsModal"]').forEach(btn => btn.addEventListener('click', () => document.getElementById('overdueProjectsModal').classList.remove('active')));
 }
 
 function getOverdueProjects() {
   const todayIso = Utils.todayLocalISO();
-  return projects.filter(p => {
-    if (p.archived || !p.deadline) return false;
-    if (p.status === 'FILED' || p.status === 'PUBLISHED') return false;
-    return p.deadline < todayIso;
-  });
+  return projects.filter(p => { if (p.archived || !p.deadline) return false; if (p.status === 'FILED' || p.status === 'PUBLISHED') return false; return p.deadline < todayIso; });
 }
 
 function openOverdueProjectsModal() {
-  ensureOverdueModal();
-  const body = document.getElementById('overdueProjectsBody');
-  const overdue = getOverdueProjects();
-
-  if (overdue.length === 0) {
-    body.innerHTML = '<div style="text-align:center;color:var(--text-muted);padding:2rem;">No overdue projects. 🎉</div>';
-    document.getElementById('overdueProjectsModal').classList.add('active'); return;
-  }
-
-  const t = new Date(); t.setDate(t.getDate() + 1);
-  const defaultDate = `${t.getFullYear()}-${String(t.getMonth()+1).padStart(2,'0')}-${String(t.getDate()).padStart(2,'0')}`;
-
+  ensureOverdueModal(); const body = document.getElementById('overdueProjectsBody'); const overdue = getOverdueProjects();
+  if (overdue.length === 0) { body.innerHTML = '<div style="text-align:center;color:var(--text-muted);padding:2rem;">No overdue projects. 🎉</div>'; document.getElementById('overdueProjectsModal').classList.add('active'); return; }
+  const t = new Date(); t.setDate(t.getDate() + 1); const defaultDate = `${t.getFullYear()}-${String(t.getMonth()+1).padStart(2,'0')}-${String(t.getDate()).padStart(2,'0')}`;
   body.innerHTML = overdue.map(p => {
     const days = Math.max(0, Utils.daysBetweenLocal(Utils.todayLocalISO(), p.deadline) || 0);
-    return `
-      <div class="overdue-row">
-        <div style="flex:1;min-width:0;">
-          <div style="font-weight:700;font-size:0.95rem;">${esc(p.title)}</div>
-          <div style="font-size:0.78rem;color:var(--text-muted);margin-top:0.2rem;">
-            📅 Deadline: <b>${esc(p.deadline)}</b> · <span style="color:#fc8181;font-weight:700;">${days} day${days === 1 ? '' : 's'} overdue</span>
-          </div>
-          <div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.15rem;">${esc(p.category || '—')} · Assigned: ${esc(p.reporter || '—')}</div>
-        </div>
-        <div class="overdue-actions">
-          <input type="date" class="overdue-date-input" data-date-for="${esc(p.id)}" value="${esc(defaultDate)}">
-          <button class="btn btn-primary overdue-extend-btn" data-extend-id="${esc(p.id)}" type="button" title="Extend deadline">📅 Extend</button>
-          <button class="btn btn-ghost overdue-archive-btn" data-archive-id="${esc(p.id)}" type="button" style="color:var(--warning);border-color:rgba(221,107,32,0.4);" title="Archive project">🗄 Archive</button>
-          <button class="btn btn-ghost overdue-open-btn" data-open-id="${esc(p.id)}" type="button" title="Open details">📋 Open</button>
-        </div>
-      </div>
-    `;
+    return `<div class="overdue-row"><div style="flex:1;min-width:0;"><div style="font-weight:700;font-size:0.95rem;">${esc(p.title)}</div><div style="font-size:0.78rem;color:var(--text-muted);margin-top:0.2rem;">📅 Deadline: <b>${esc(p.deadline)}</b> · <span style="color:#fc8181;font-weight:700;">${days} day${days === 1 ? '' : 's'} overdue</span></div><div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.15rem;">${esc(p.category || '—')} · Assigned: ${esc(p.reporter || '—')}</div></div><div class="overdue-actions"><input type="date" class="overdue-date-input" data-date-for="${esc(p.id)}" value="${esc(defaultDate)}"><button class="btn btn-primary overdue-extend-btn" data-extend-id="${esc(p.id)}" type="button" title="Extend deadline">📅 Extend</button><button class="btn btn-ghost overdue-archive-btn" data-archive-id="${esc(p.id)}" type="button" style="color:var(--warning);border-color:rgba(221,107,32,0.4);" title="Archive project">🗄 Archive</button><button class="btn btn-ghost overdue-open-btn" data-open-id="${esc(p.id)}" type="button" title="Open details">📋 Open</button></div></div>`;
   }).join('');
-
-  body.querySelectorAll('[data-extend-id]').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const id = btn.dataset.extendId; const dateInput = body.querySelector(`[data-date-for="${id}"]`); const newDate = dateInput?.value;
-      if (!newDate) { triggerNotificationToast('Pick a new deadline date first.'); return; }
-      await extendProjectDeadline(id, newDate); openOverdueProjectsModal();
-    });
-  });
-  body.querySelectorAll('[data-archive-id]').forEach(btn => {
-    btn.addEventListener('click', async () => { await archiveProjectFromOverdue(btn.dataset.archiveId); openOverdueProjectsModal(); });
-  });
-  body.querySelectorAll('[data-open-id]').forEach(btn => {
-    btn.addEventListener('click', () => { document.getElementById('overdueProjectsModal').classList.remove('active'); openProjectProfile(btn.dataset.openId); });
-  });
-
+  body.querySelectorAll('[data-extend-id]').forEach(btn => { btn.addEventListener('click', async () => { const id = btn.dataset.extendId; const dateInput = body.querySelector(`[data-date-for="${id}"]`); const newDate = dateInput?.value; if (!newDate) { triggerNotificationToast('Pick a new deadline date first.'); return; } await extendProjectDeadline(id, newDate); openOverdueProjectsModal(); }); });
+  body.querySelectorAll('[data-archive-id]').forEach(btn => { btn.addEventListener('click', async () => { await archiveProjectFromOverdue(btn.dataset.archiveId); openOverdueProjectsModal(); }); });
+  body.querySelectorAll('[data-open-id]').forEach(btn => { btn.addEventListener('click', () => { document.getElementById('overdueProjectsModal').classList.remove('active'); openProjectProfile(btn.dataset.openId); }); });
   document.getElementById('overdueProjectsModal').classList.add('active');
 }
 
 async function extendProjectDeadline(projectId, newDate) {
-  if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; }
-  const p = projects.find(x => String(x.id) === String(projectId));
-  if (!p) return;
-  if (supabaseClient) {
-    try { const { error } = await supabaseClient.from('projects').update({ deadline: newDate }).eq('id', p.id); if (error) throw error; } 
-    catch (err) { triggerNotificationToast('Update failed: ' + err.message); return; }
-  }
-  const oldDate = p.deadline; p.deadline = newDate;
-  await logAudit('extend_project_deadline', 'project', p.id, p.title, `${oldDate} → ${newDate}`);
-  flushCachedCollections(); generateNotificationBar(); generateProjectDashboard(); generateDeadlineCalendarGrid(); generateDashboardStats();
-  triggerNotificationToast(`✓ "${p.title}" extended to ${newDate}`);
+  if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; } const p = projects.find(x => String(x.id) === String(projectId)); if (!p) return;
+  if (supabaseClient) { try { const { error } = await supabaseClient.from('projects').update({ deadline: newDate }).eq('id', p.id); if (error) throw error; } catch (err) { triggerNotificationToast('Update failed: ' + err.message); return; } }
+  const oldDate = p.deadline; p.deadline = newDate; await logAudit('extend_project_deadline', 'project', p.id, p.title, `${oldDate} → ${newDate}`); flushCachedCollections(); generateNotificationBar(); generateProjectDashboard(); generateDeadlineCalendarGrid(); generateDashboardStats(); triggerNotificationToast(`✓ "${p.title}" extended to ${newDate}`);
 }
 
 async function archiveProjectFromOverdue(projectId) {
-  if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; }
-  const p = projects.find(x => String(x.id) === String(projectId));
-  if (!p) return;
-  if (!confirm('Archive "' + p.title + '"?')) return;
-  if (supabaseClient) {
-    try { const { error } = await supabaseClient.from('projects').update({ archived: true }).eq('id', p.id); if (error) throw error; } 
-    catch (err) { triggerNotificationToast('Archive failed: ' + err.message); return; }
-  }
-  p.archived = true;
-  await logAudit('archive_project', 'project', p.id, p.title, 'Archived from overdue list');
-  flushCachedCollections(); generateNotificationBar(); generateProjectDashboard(); generateArchiveGrid(); generateDashboardStats();
-  triggerNotificationToast('✓ Project archived.');
+  if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; } const p = projects.find(x => String(x.id) === String(projectId)); if (!p) return; if (!confirm('Archive "' + p.title + '"?')) return;
+  if (supabaseClient) { try { const { error } = await supabaseClient.from('projects').update({ archived: true }).eq('id', p.id); if (error) throw error; } catch (err) { triggerNotificationToast('Archive failed: ' + err.message); return; } }
+  p.archived = true; await logAudit('archive_project', 'project', p.id, p.title, 'Archived from overdue list'); flushCachedCollections(); generateNotificationBar(); generateProjectDashboard(); generateArchiveGrid(); generateDashboardStats(); triggerNotificationToast('✓ Project archived.');
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
-   SECTION 11: PROJECT OUTPUT SUBMISSION
-   ═══════════════════════════════════════════════════════════════════════ */
-
 function openProjectSubmissionModal(projectId) {
-  const p = projects.find(x => String(x.id) === String(projectId));
-  if (!p) return;
-  if (!p.reporter || p.reporter.toLowerCase() !== currentUser.name.toLowerCase()) { triggerNotificationToast('Only the assigned member can submit this output.'); return; }
-  activeProfileId = p.id;
-  document.getElementById('projectSubModalCategory').innerText = 'PROJECT OUTPUT · ' + (p.category || '');
-  document.getElementById('projectSubModalTitle').innerText = p.title;
-  const body = document.getElementById('projectSubModalBody');
-  const footer = document.getElementById('projectSubModalFooter');
-  body.innerHTML =
-    '<div><span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Project</span><div style="margin-top:0.25rem;font-size:0.95rem;">' + esc(p.title) + '</div></div>' +
-    '<div><label class="form-label">Your Output / Report</label><textarea class="form-input" id="projectSubText" rows="6" placeholder="Describe the output of your work on this project..." style="font-family:var(--font-body); resize:vertical;">' + esc(p.submission_text || '') + '</textarea></div>' +
-    '<div><label class="form-label">Attach File (optional)</label><input type="file" id="projectSubFile" class="form-input" style="padding:0.5rem;" accept=".pdf,.doc,.docx,.txt,.jpg,.png,.zip"></div>' +
-    '<div style="font-size:0.75rem;color:var(--text-muted);">Submitting as <b>' + esc(currentUser.name) + '</b></div>';
+  const p = projects.find(x => String(x.id) === String(projectId)); if (!p) return; if (!p.reporter || p.reporter.toLowerCase() !== currentUser.name.toLowerCase()) { triggerNotificationToast('Only the assigned member can submit this output.'); return; }
+  activeProfileId = p.id; document.getElementById('projectSubModalCategory').innerText = 'PROJECT OUTPUT · ' + (p.category || ''); document.getElementById('projectSubModalTitle').innerText = p.title;
+  const body = document.getElementById('projectSubModalBody'), footer = document.getElementById('projectSubModalFooter');
+  body.innerHTML = '<div><span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Project</span><div style="margin-top:0.25rem;font-size:0.95rem;">' + esc(p.title) + '</div></div>' + '<div><label class="form-label">Your Output / Report</label><textarea class="form-input" id="projectSubText" rows="6" placeholder="Describe the output of your work on this project..." style="font-family:var(--font-body); resize:vertical;">' + esc(p.submission_text || '') + '</textarea></div>' + '<div><label class="form-label">Attach File (optional)</label><input type="file" id="projectSubFile" class="form-input" style="padding:0.5rem;" accept=".pdf,.doc,.docx,.txt,.jpg,.png,.zip"></div>' + '<div style="font-size:0.75rem;color:var(--text-muted);">Submitting as <b>' + esc(currentUser.name) + '</b></div>';
   footer.innerHTML = '<button class="btn btn-ghost" data-close="projectSubmissionModal" type="button">Cancel</button><button class="btn btn-primary" id="projectSubConfirmBtn" type="button">📤 Submit Output</button>';
-  document.getElementById('projectSubConfirmBtn').onclick = () => submitProjectOutput(p.id);
-  document.getElementById('projectSubmissionModal').classList.add('active');
+  document.getElementById('projectSubConfirmBtn').onclick = () => submitProjectOutput(p.id); document.getElementById('projectSubmissionModal').classList.add('active');
 }
 
 async function submitProjectOutput(projectId) {
-  const p = projects.find(x => String(x.id) === String(projectId));
-  if (!p) return;
-  if (!p.reporter || p.reporter.toLowerCase() !== currentUser.name.toLowerCase()) { triggerNotificationToast('Only the assigned member can submit this output.'); return; }
-  const text = document.getElementById('projectSubText').value.trim();
-  const fileInput = document.getElementById('projectSubFile');
-  const file = fileInput && fileInput.files[0];
-  if (!text && !file) { triggerNotificationToast('Please provide output or attach a file.'); return; }
-
-  let filePath = p.submission_file || null;
-  if (file) {
-    try { filePath = await Utils.uploadFile(supabaseClient, CONFIG.STORAGE_BUCKET, 'projects/' + p.id, file); } 
-    catch (err) { triggerNotificationToast(err.message); return; }
-  }
-
+  const p = projects.find(x => String(x.id) === String(projectId)); if (!p) return; if (!p.reporter || p.reporter.toLowerCase() !== currentUser.name.toLowerCase()) { triggerNotificationToast('Only the assigned member can submit this output.'); return; }
+  const text = document.getElementById('projectSubText').value.trim(); const fileInput = document.getElementById('projectSubFile'); const file = fileInput && fileInput.files[0]; if (!text && !file) { triggerNotificationToast('Please provide output or attach a file.'); return; }
+  let filePath = p.submission_file || null; if (file) { try { filePath = await Utils.uploadFile(supabaseClient, CONFIG.STORAGE_BUCKET, 'projects/' + p.id, file); } catch (err) { triggerNotificationToast(err.message); return; } }
   const updates = { submission_text: text, submission_file: filePath, submitted_by: currentUser.name, submitted_at: new Date().toISOString() };
-  if (supabaseClient) {
-    try { const { data, error } = await supabaseClient.from('projects').update(updates).eq('id', p.id).select(); if (error) throw error; if (!data || data.length === 0) throw new Error('Update blocked.'); } 
-    catch (err) { triggerNotificationToast('Error: ' + err.message); return; }
-  }
-  Object.assign(p, updates);
-  await logAudit('submit_project_output', 'project', p.id, p.title, 'Submitted by ' + currentUser.name);
-  await dispatchPing(currentUser.name, 'ALL', '📤 ' + currentUser.name + ' submitted output for: "' + p.title + '"');
-  flushCachedCollections(); document.getElementById('projectSubmissionModal').classList.remove('active'); document.getElementById('projectProfileModal').classList.remove('active');
-  rebuildApplicationDOMViews(); triggerNotificationToast('✓ Output submitted.');
+  if (supabaseClient) { try { const { data, error } = await supabaseClient.from('projects').update(updates).eq('id', p.id).select(); if (error) throw error; if (!data || data.length === 0) throw new Error('Update blocked.'); } catch (err) { triggerNotificationToast('Error: ' + err.message); return; } }
+  Object.assign(p, updates); await logAudit('submit_project_output', 'project', p.id, p.title, 'Submitted by ' + currentUser.name); await dispatchPing(currentUser.name, 'ALL', '📤 ' + currentUser.name + ' submitted output for: "' + p.title + '"');
+  flushCachedCollections(); document.getElementById('projectSubmissionModal').classList.remove('active'); document.getElementById('projectProfileModal').classList.remove('active'); rebuildApplicationDOMViews(); triggerNotificationToast('✓ Output submitted.');
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   SECTION 12: ARCHIVE REQUESTS
+   SECTION 5: ARCHIVE REQUESTS
    ═══════════════════════════════════════════════════════════════════════ */
 
 async function submitArchiveRequest(projectId) {
-  const p = projects.find(x => String(x.id) === String(projectId));
-  if (!p) { triggerNotificationToast('Project not found.'); return; }
-  const hasPending = archiveRequests.some(r => String(r.project_id) === String(projectId) && r.requester === currentUser.name && r.status === 'PENDING');
-  if (hasPending) { triggerNotificationToast('You already have a pending request.'); return; }
+  const p = projects.find(x => String(x.id) === String(projectId)); if (!p) { triggerNotificationToast('Project not found.'); return; }
+  const hasPending = archiveRequests.some(r => String(r.project_id) === String(projectId) && r.requester === currentUser.name && r.status === 'PENDING'); if (hasPending) { triggerNotificationToast('You already have a pending request.'); return; }
   const payload = { project_id: p.id, project_title: p.title, requester: currentUser.name, request_timestamp: Utils.fmtDate(new Date(), { month: 'short', day: 'numeric', year: 'numeric' }), status: 'PENDING' };
-  if (supabaseClient) {
-    try { const { data, error } = await supabaseClient.from('archive_requests').insert(payload).select().single(); if (error) throw error; payload.id = data ? data.id : Date.now(); } 
-    catch (err) { triggerNotificationToast('Backend error: ' + err.message); return; }
-  } else { payload.id = Date.now(); }
-  archiveRequests.push(payload);
-  await logAudit('request_archive', 'project', p.id, p.title, 'Archive requested');
-  flushCachedCollections(); document.getElementById('projectProfileModal').classList.remove('active');
-  triggerNotificationToast('✓ Archive request submitted.');
+  if (supabaseClient) { try { const { data, error } = await supabaseClient.from('archive_requests').insert(payload).select().single(); if (error) throw error; payload.id = data ? data.id : Date.now(); } catch (err) { triggerNotificationToast('Backend error: ' + err.message); return; } } else { payload.id = Date.now(); }
+  archiveRequests.push(payload); await logAudit('request_archive', 'project', p.id, p.title, 'Archive requested'); flushCachedCollections(); document.getElementById('projectProfileModal').classList.remove('active'); triggerNotificationToast('✓ Archive request submitted.');
 }
 
 async function approveArchiveRequest(requestId) {
-  if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; }
-  const req = archiveRequests.find(r => String(r.id) === String(requestId));
-  if (!req) return;
-  if (!confirm('Approve this request?')) return;
-  if (supabaseClient) {
-    try {
-      const { error: reqErr } = await supabaseClient.from('archive_requests').update({ status: 'APPROVED' }).eq('id', req.id); if (reqErr) throw reqErr;
-      const { error: projErr } = await supabaseClient.from('projects').update({ archived: true }).eq('id', req.project_id); if (projErr) throw projErr;
-    } catch (err) { triggerNotificationToast('Backend error: ' + err.message); return; }
-  }
-  req.status = 'APPROVED';
-  const p = projects.find(x => String(x.id) === String(req.project_id)); if (p) p.archived = true;
-  await logAudit('approve_archive', 'project', req.project_id, req.project_title, 'Requested by ' + req.requester);
-  flushCachedCollections(); rebuildApplicationDOMViews(); triggerNotificationToast('✓ Archive request approved.');
+  if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; } const req = archiveRequests.find(r => String(r.id) === String(requestId)); if (!req) return; if (!confirm('Approve this request?')) return;
+  if (supabaseClient) { try { const { error: reqErr } = await supabaseClient.from('archive_requests').update({ status: 'APPROVED' }).eq('id', req.id); if (reqErr) throw reqErr; const { error: projErr } = await supabaseClient.from('projects').update({ archived: true }).eq('id', req.project_id); if (projErr) throw projErr; } catch (err) { triggerNotificationToast('Backend error: ' + err.message); return; } }
+  req.status = 'APPROVED'; const p = projects.find(x => String(x.id) === String(req.project_id)); if (p) p.archived = true; await logAudit('approve_archive', 'project', req.project_id, req.project_title, 'Requested by ' + req.requester); flushCachedCollections(); rebuildApplicationDOMViews(); triggerNotificationToast('✓ Archive request approved.');
 }
 
 async function denyArchiveRequest(requestId) {
-  if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; }
-  const req = archiveRequests.find(r => String(r.id) === String(requestId));
-  if (!req) return;
-  if (!confirm('Deny this archive request?')) return;
-  if (supabaseClient) {
-    try { const { error } = await supabaseClient.from('archive_requests').update({ status: 'DENIED' }).eq('id', req.id); if (error) throw error; } 
-    catch (err) { triggerNotificationToast('Backend error: ' + err.message); return; }
-  }
-  req.status = 'DENIED';
-  await logAudit('deny_archive', 'project', req.project_id, req.project_title, 'Denied');
-  flushCachedCollections(); renderArchiveRequestsPanel(); triggerNotificationToast('Archive request denied.');
+  if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; } const req = archiveRequests.find(r => String(r.id) === String(requestId)); if (!req) return; if (!confirm('Deny this archive request?')) return;
+  if (supabaseClient) { try { const { error } = await supabaseClient.from('archive_requests').update({ status: 'DENIED' }).eq('id', req.id); if (error) throw error; } catch (err) { triggerNotificationToast('Backend error: ' + err.message); return; } }
+  req.status = 'DENIED'; await logAudit('deny_archive', 'project', req.project_id, req.project_title, 'Denied'); flushCachedCollections(); renderArchiveRequestsPanel(); triggerNotificationToast('Archive request denied.');
 }
 
 function ensureArchiveRequestsPanel() {
-  if (document.getElementById('archiveRequestsPanel')) return;
-  const grid = document.getElementById('archiveGrid'); if (!grid) return;
-  const panel = document.createElement('div'); panel.id = 'archiveRequestsPanel'; panel.className = 'archive-requests-panel'; panel.style.display = 'none';
-  grid.parentNode.insertBefore(panel, grid);
+  if (document.getElementById('archiveRequestsPanel')) return; const grid = document.getElementById('archiveGrid'); if (!grid) return;
+  const panel = document.createElement('div'); panel.id = 'archiveRequestsPanel'; panel.className = 'archive-requests-panel'; panel.style.display = 'none'; grid.parentNode.insertBefore(panel, grid);
 }
 
 function renderArchiveRequestsPanel() {
-  ensureArchiveRequestsPanel();
-  const panel = document.getElementById('archiveRequestsPanel');
-  if (!panel) return;
-  if (!isPrivileged()) { panel.style.display = 'none'; return; }
-  const pending = archiveRequests.filter(r => r.status === 'PENDING');
-  if (pending.length === 0) { panel.style.display = 'none'; return; }
-  panel.style.display = 'block';
-  panel.innerHTML =
-    '<div class="archive-req-header"><span>📥 Pending Archive Requests</span><span class="archive-req-count">' + pending.length + '</span></div>' +
-    '<div class="archive-req-list">' + pending.map(r =>
-        '<div class="archive-req-row"><div class="archive-req-info"><div style="font-weight:700;font-size:0.9rem;">' + esc(r.project_title) + '</div><div style="font-size:0.75rem;color:var(--text-muted);">Requested by <b>' + esc(r.requester) + '</b> • ' + esc(r.request_timestamp || '') + '</div></div><div style="display:flex;gap:0.5rem;flex-wrap:wrap;"><button class="req-approve-btn" data-req-approve="' + esc(r.id) + '" type="button">✓ Approve</button><button class="req-deny-btn" data-req-deny="' + esc(r.id) + '" type="button">✕ Deny</button></div></div>'
-      ).join('') + '</div>';
-  panel.querySelectorAll('[data-req-approve]').forEach(btn => btn.addEventListener('click', () => approveArchiveRequest(btn.dataset.reqApprove)));
-  panel.querySelectorAll('[data-req-deny]').forEach(btn => btn.addEventListener('click', () => denyArchiveRequest(btn.dataset.reqDeny)));
+  ensureArchiveRequestsPanel(); const panel = document.getElementById('archiveRequestsPanel'); if (!panel) return; if (!isPrivileged()) { panel.style.display = 'none'; return; } const pending = archiveRequests.filter(r => r.status === 'PENDING'); if (pending.length === 0) { panel.style.display = 'none'; return; }
+  panel.style.display = 'block'; panel.innerHTML = '<div class="archive-req-header"><span>📥 Pending Archive Requests</span><span class="archive-req-count">' + pending.length + '</span></div>' + '<div class="archive-req-list">' + pending.map(r => '<div class="archive-req-row"><div class="archive-req-info"><div style="font-weight:700;font-size:0.9rem;">' + esc(r.project_title) + '</div><div style="font-size:0.75rem;color:var(--text-muted);">Requested by <b>' + esc(r.requester) + '</b> • ' + esc(r.request_timestamp || '') + '</div></div><div style="display:flex;gap:0.5rem;flex-wrap:wrap;"><button class="req-approve-btn" data-req-approve="' + esc(r.id) + '" type="button">✓ Approve</button><button class="req-deny-btn" data-req-deny="' + esc(r.id) + '" type="button">✕ Deny</button></div></div>').join('') + '</div>';
+  panel.querySelectorAll('[data-req-approve]').forEach(btn => btn.addEventListener('click', () => approveArchiveRequest(btn.dataset.reqApprove))); panel.querySelectorAll('[data-req-deny]').forEach(btn => btn.addEventListener('click', () => denyArchiveRequest(btn.dataset.reqDeny)));
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   SECTION 13: ANNOUNCEMENTS + STAFF DIRECTORY
+   SECTION 6: ANNOUNCEMENTS & STAFF
    ═══════════════════════════════════════════════════════════════════════ */
 
 function generateAnnouncementsStream() {
-  const container = document.getElementById('announcementsStreamContainer');
-  if (!container) return;
-  container.innerHTML = '';
-  const reversed = [...announcements].reverse().slice(0, 200);
-  const canSeeAll = isPrivileged();
-
+  const container = document.getElementById('announcementsStreamContainer'); if (!container) return; container.innerHTML = ''; const reversed = [...announcements].reverse().slice(0, 200); const canSeeAll = isPrivileged();
   reversed.forEach(ann => {
-    const isPingedToMe = currentUser && ann.target === currentUser.name;
-    const isBroadcastAll = ann.target === 'ALL';
-    const isMine = currentUser && ann.sender === currentUser.name;
-    if (!isBroadcastAll && !isPingedToMe && !canSeeAll) return;
-
-    const canDelete = canSeeAll || isMine;
-    const node = document.createElement('div');
-    node.className = 'announcement-node' + (isPingedToMe ? ' pinged' : '');
-    node.innerHTML =
-      (canDelete ? '<button class="announcement-delete-btn" title="Delete" data-ann-id="' + esc(ann.id) + '" type="button">✕</button>' : '') +
-      '<div class="announcement-meta"><span class="announcement-badge-alert">' + (isBroadcastAll ? 'ANNOUNCEMENT' : 'DIRECT MESSAGE') + '</span>' + Utils.avatarByName(ann.sender, 'xs') + '<span>From <b>' + esc(ann.sender) + '</b></span><span>•</span><span>' + esc(ann.timestamp) + '</span></div>' +
-      '<div class="announcement-body">' + esc(ann.text) + '</div>';
+    const isPingedToMe = currentUser && ann.target === currentUser.name, isBroadcastAll = ann.target === 'ALL', isMine = currentUser && ann.sender === currentUser.name; if (!isBroadcastAll && !isPingedToMe && !canSeeAll) return;
+    const canDelete = canSeeAll || isMine; const node = document.createElement('div'); node.className = 'announcement-node' + (isPingedToMe ? ' pinged' : '');
+    node.innerHTML = (canDelete ? '<button class="announcement-delete-btn" title="Delete" data-ann-id="' + esc(ann.id) + '" type="button">✕</button>' : '') + '<div class="announcement-meta"><span class="announcement-badge-alert">' + (isBroadcastAll ? 'ANNOUNCEMENT' : 'DIRECT MESSAGE') + '</span>' + Utils.avatarByName(ann.sender, 'xs') + '<span>From <b>' + esc(ann.sender) + '</b></span><span>•</span><span>' + esc(ann.timestamp) + '</span></div>' + '<div class="announcement-body">' + esc(ann.text) + '</div>';
     container.appendChild(node);
   });
-
-  if (container.children.length === 0) container.innerHTML = '<div style="text-align:center;color:var(--text-muted);padding:1rem;">No announcements.</div>';
-  container.querySelectorAll('[data-ann-id]').forEach(btn => { btn.addEventListener('click', (e) => { e.stopPropagation(); deleteAnnouncement(btn.dataset.annId); }); });
+  if (container.children.length === 0) container.innerHTML = '<div style="text-align:center;color:var(--text-muted);padding:1rem;">No announcements.</div>'; container.querySelectorAll('[data-ann-id]').forEach(btn => { btn.addEventListener('click', (e) => { e.stopPropagation(); deleteAnnouncement(btn.dataset.annId); }); });
 }
 
 async function deleteAnnouncement(annId) {
-  const ann = announcements.find(a => String(a.id) === String(annId));
-  if (!ann) return;
-  const isOwner = currentUser && ann.sender === currentUser.name;
-  if (!isOwner && !isPrivileged()) { triggerNotificationToast('You can only delete your own messages.'); return; }
-  if (!confirm('Delete this message?')) return;
-  if (String(annId).startsWith('remote-') && supabaseClient) {
-    const remoteId = parseInt(String(annId).replace('remote-', ''), 10);
-    try { const { error } = await supabaseClient.from('pings').delete().eq('id', remoteId); if (error) throw error; } catch (err) { triggerNotificationToast('Failed to delete.'); return; }
-  }
-  announcements = announcements.filter(a => String(a.id) !== String(annId));
-  await logAudit('delete_announcement', 'announcement', annId, 'Message', 'Removed from stream');
-  flushCachedCollections(); generateAnnouncementsStream(); triggerNotificationToast('Message deleted.');
+  const ann = announcements.find(a => String(a.id) === String(annId)); if (!ann) return; const isOwner = currentUser && ann.sender === currentUser.name; if (!isOwner && !isPrivileged()) { triggerNotificationToast('You can only delete your own messages.'); return; } if (!confirm('Delete this message?')) return;
+  if (String(annId).startsWith('remote-') && supabaseClient) { const remoteId = parseInt(String(annId).replace('remote-', ''), 10); try { const { error } = await supabaseClient.from('pings').delete().eq('id', remoteId); if (error) throw error; } catch (err) { triggerNotificationToast('Failed to delete.'); return; } }
+  announcements = announcements.filter(a => String(a.id) !== String(annId)); await logAudit('delete_announcement', 'announcement', annId, 'Message', 'Removed from stream'); flushCachedCollections(); generateAnnouncementsStream(); triggerNotificationToast('Message deleted.');
 }
 
 function generateStaffDirectory() {
-  const container = document.getElementById('staffDirectoryList');
-  if (!container) return;
-
+  const container = document.getElementById('staffDirectoryList'); if (!container) return;
   let search = document.getElementById('staffDirectorySearch');
-  if (!search) {
-    search = document.createElement('input');
-    search.id = 'staffDirectorySearch'; search.className = 'form-input'; search.placeholder = 'Search members…'; search.style.marginBottom = '0.5rem';
-    search.addEventListener('input', () => { staffSearchQuery = search.value; staffVisibleLimit = 30; generateStaffDirectory(); });
-    container.parentNode.insertBefore(search, container);
-  }
-
-  const q = staffSearchQuery.toLowerCase();
-  const filtered = registeredUsersDB.filter(u => !q || u.name.toLowerCase().includes(q) || (u.role || '').toLowerCase().includes(q));
-  const visible = filtered.slice(0, staffVisibleLimit);
-
-  container.innerHTML = '';
-  if (filtered.length === 0) { container.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;padding:0.5rem;">' + (q ? 'No members match.' : 'No members loaded.') + '</div>'; return; }
-
-  visible.forEach(user => {
-    const row = document.createElement('div');
-    row.className = 'staff-directory-row' + (user.role === 'ADMIN' ? ' role-admin' : '');
-    row.innerHTML = '<div class="staff-info-block">' + Utils.avatarHtml(user, 'sm') + '<div class="staff-details"><span class="staff-row-name">' + esc(user.name) + '</span><span class="staff-row-role">' + esc(user.role) + '</span></div></div>';
-    container.appendChild(row);
-  });
-
-  if (filtered.length > staffVisibleLimit) {
-    const more = document.createElement('button');
-    more.className = 'btn btn-ghost'; more.style.marginTop = '0.5rem'; more.style.width = '100%';
-    more.innerText = 'Show ' + Math.min(30, filtered.length - staffVisibleLimit) + ' more (' + (filtered.length - staffVisibleLimit) + ' remaining)';
-    more.onclick = () => { staffVisibleLimit += 30; generateStaffDirectory(); };
-    container.appendChild(more);
-  }
+  if (!search) { search = document.createElement('input'); search.id = 'staffDirectorySearch'; search.className = 'form-input'; search.placeholder = 'Search members…'; search.style.marginBottom = '0.5rem'; search.addEventListener('input', () => { staffSearchQuery = search.value; staffVisibleLimit = 30; generateStaffDirectory(); }); container.parentNode.insertBefore(search, container); }
+  const q = staffSearchQuery.toLowerCase(); const filtered = registeredUsersDB.filter(u => !q || u.name.toLowerCase().includes(q) || (u.role || '').toLowerCase().includes(q)); const visible = filtered.slice(0, staffVisibleLimit);
+  container.innerHTML = ''; if (filtered.length === 0) { container.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;padding:0.5rem;">' + (q ? 'No members match.' : 'No members loaded.') + '</div>'; return; }
+  visible.forEach(user => { const row = document.createElement('div'); row.className = 'staff-directory-row' + (user.role === 'ADMIN' ? ' role-admin' : ''); row.innerHTML = '<div class="staff-info-block">' + Utils.avatarHtml(user, 'sm') + '<div class="staff-details"><span class="staff-row-name">' + esc(user.name) + '</span><span class="staff-row-role">' + esc(user.role) + '</span></div></div>'; container.appendChild(row); });
+  if (filtered.length > staffVisibleLimit) { const more = document.createElement('button'); more.className = 'btn btn-ghost'; more.style.marginTop = '0.5rem'; more.style.width = '100%'; more.innerText = 'Show ' + Math.min(30, filtered.length - staffVisibleLimit) + ' more (' + (filtered.length - staffVisibleLimit) + ' remaining)'; more.onclick = () => { staffVisibleLimit += 30; generateStaffDirectory(); }; container.appendChild(more); }
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   SECTION 14: FIELD OPERATIONS
+   SECTION 7: DEPLOYMENTS & ASSIGNMENTS
    ═══════════════════════════════════════════════════════════════════════ */
 
 function generateDeploymentsGrid() {
-  const container = document.getElementById('beatsGrid');
-  if (!container) return;
-  container.innerHTML = '';
-  const visible = deployments.filter(d => !d.archived);
-  const canManage = isPrivileged();
-
+  const container = document.getElementById('beatsGrid'); if (!container) return; container.innerHTML = ''; const visible = deployments.filter(d => !d.archived); const canManage = isPrivileged();
   if (visible.length === 0) { container.innerHTML = '<div class="card" style="grid-column:1/-1;text-align:center;color:var(--text-muted);">No field operations yet.</div>'; return; }
-
   visible.forEach(d => {
-    const reporters = (d.reporter || '').split(',').map(r => r.trim()).filter(r => r);
-    const card = document.createElement('div');
-    card.className = 'card card-interactive';
-    card.innerHTML =
-      '<span class="priority-flag priority-' + esc(d.priority) + '">' + esc(d.priority) + '</span>' +
-      '<div class="card-category">FIELD OPERATION</div>' +
-      '<div class="card-title">' + esc(d.title) + '</div>' +
-      (d.location ? '<div style="font-size:0.82rem;color:var(--text-muted);">📍 ' + esc(d.location) + '</div>' : '') +
-      '<div style="font-size:0.85rem;color:var(--text-muted);">👥 ' + reporters.length + ' member(s): <b>' + esc(reporters.join(', ')) + '</b></div>' +
-      (d.description ? '<div style="font-size:0.8rem;color:var(--text-muted); white-space:pre-line; line-height:1.5;">' + esc(d.description.substring(0, 120)) + (d.description.length > 120 ? '…' : '') + '</div>' : '') +
-      '<div class="card-actions"><button class="card-action-btn deployment-view-btn" data-deployment-id="' + esc(d.id) + '" type="button">📡 View Details</button></div>' +
-      (canManage ? '<div class="card-action-row"><button class="card-action-btn archive-btn" data-deployment-archive="' + esc(d.id) + '" type="button">🗄 Archive</button></div>' : '') +
-      formatCreatedBy({ creator: d.createdBy, created_at: d.created_at });
+    const reporters = (d.reporter || '').split(',').map(r => r.trim()).filter(r => r); const card = document.createElement('div'); card.className = 'card card-interactive';
+    card.innerHTML = '<span class="priority-flag priority-' + esc(d.priority) + '">' + esc(d.priority) + '</span>' + '<div class="card-category">FIELD OPERATION</div>' + '<div class="card-title">' + esc(d.title) + '</div>' + (d.location ? '<div style="font-size:0.82rem;color:var(--text-muted);">📍 ' + esc(d.location) + '</div>' : '') + '<div style="font-size:0.85rem;color:var(--text-muted);">👥 ' + reporters.length + ' member(s): <b>' + esc(reporters.join(', ')) + '</b></div>' + (d.description ? '<div style="font-size:0.8rem;color:var(--text-muted); white-space:pre-line; line-height:1.5;">' + esc(d.description.substring(0, 120)) + (d.description.length > 120 ? '…' : '') + '</div>' : '') + '<div class="card-actions"><button class="card-action-btn deployment-view-btn" data-deployment-id="' + esc(d.id) + '" type="button">📡 View Details</button></div>' + (canManage ? '<div class="card-action-row"><button class="card-action-btn archive-btn" data-deployment-archive="' + esc(d.id) + '" type="button">🗄 Archive</button></div>' : '') + formatCreatedBy({ creator: d.createdBy, created_at: d.created_at });
     container.appendChild(card);
   });
-
-  container.querySelectorAll('[data-deployment-id]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); openDeploymentProfile(btn.dataset.deploymentId); }));
-  container.querySelectorAll('[data-deployment-archive]').forEach(btn => btn.addEventListener('click', () => archiveDeployment(btn.dataset.deploymentArchive)));
+  container.querySelectorAll('[data-deployment-id]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); openDeploymentProfile(btn.dataset.deploymentId); })); container.querySelectorAll('[data-deployment-archive]').forEach(btn => btn.addEventListener('click', () => archiveDeployment(btn.dataset.deploymentArchive)));
 }
 
 function populateReporterCheckboxes() {
-  const container = document.getElementById('reporterCheckboxList');
-  const searchInput = document.getElementById('reporterSearchInput');
-  if (!container) return;
-
-  const q = (searchInput?.value || '').trim().toLowerCase();
-  const staffUsers = registeredUsersDB.filter(u => isAssignable(u.role)).filter(u => !q || u.name.toLowerCase().includes(q));
-
+  const container = document.getElementById('reporterCheckboxList'), searchInput = document.getElementById('reporterSearchInput'); if (!container) return;
+  const q = (searchInput?.value || '').trim().toLowerCase(); const staffUsers = registeredUsersDB.filter(u => isAssignable(u.role)).filter(u => !q || u.name.toLowerCase().includes(q));
   if (staffUsers.length === 0) { container.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;padding:0.5rem;">' + (q ? 'No members match "' + esc(q) + '".' : 'No staff members available.') + '</div>'; return; }
-
   container.innerHTML = staffUsers.map(u => {
     const checked = reporterSelection.has(u.name) ? ' checked' : '';
-    return '<label style="display:flex; align-items:center; gap:0.75rem; padding:0.5rem; border-radius:6px; cursor:pointer;">' +
-      '<input type="checkbox" value="' + esc(u.name) + '" data-reporter-checkbox' + checked + ' style="width:18px; height:18px; accent-color:var(--accent-light); cursor:pointer;">' +
-      '<div style="display:flex; align-items:center; gap:0.5rem; flex:1;">' + Utils.avatarHtml(u, 'sm') + '<span style="font-weight:600; font-size:0.9rem;">' + esc(u.name) + '</span><span style="font-size:0.7rem; color:var(--text-muted); text-transform:uppercase;">' + esc(u.role) + '</span></div></label>';
+    return '<label style="display:flex; align-items:center; gap:0.75rem; padding:0.5rem; border-radius:6px; cursor:pointer;">' + '<input type="checkbox" value="' + esc(u.name) + '" data-reporter-checkbox' + checked + ' style="width:18px; height:18px; accent-color:var(--accent-light); cursor:pointer;">' + '<div style="display:flex; align-items:center; gap:0.5rem; flex:1;">' + Utils.avatarHtml(u, 'sm') + '<span style="font-weight:600; font-size:0.9rem;">' + esc(u.name) + '</span><span style="font-size:0.7rem; color:var(--text-muted); text-transform:uppercase;">' + esc(u.role) + '</span></div></label>';
   }).join('');
-
-  container.querySelectorAll('input[data-reporter-checkbox]').forEach(cb => {
-    cb.addEventListener('change', () => { if (cb.checked) reporterSelection.add(cb.value); else reporterSelection.delete(cb.value); });
-  });
+  container.querySelectorAll('input[data-reporter-checkbox]').forEach(cb => { cb.addEventListener('change', () => { if (cb.checked) reporterSelection.add(cb.value); else reporterSelection.delete(cb.value); }); });
 }
 
 function openDeploymentModal() {
-  reporterSelection.clear();
-  const s = document.getElementById('reporterSearchInput'); if (s) s.value = '';
-  populateReporterCheckboxes();
-  document.getElementById('addBeatModal').classList.add('active');
-  setTimeout(() => s?.focus(), 100);
+  reporterSelection.clear(); const s = document.getElementById('reporterSearchInput'); if (s) s.value = ''; populateReporterCheckboxes(); document.getElementById('addBeatModal').classList.add('active'); setTimeout(() => s?.focus(), 100);
 }
 
 function openDeploymentProfile(deploymentId) {
-  const d = deployments.find(x => String(x.id) === String(deploymentId));
-  if (!d) return;
-  activeDeploymentId = d.id;
-  const canManage = isPrivileged();
-  const reporters = (d.reporter || '').split(',').map(r => r.trim()).filter(r => r);
-
-  document.getElementById('deploymentModalCategory').innerText = 'FIELD OPERATION · ' + d.priority;
-  document.getElementById('deploymentModalTitle').innerText = d.title;
-
+  const d = deployments.find(x => String(x.id) === String(deploymentId)); if (!d) return; activeDeploymentId = d.id; const canManage = isPrivileged(); const reporters = (d.reporter || '').split(',').map(r => r.trim()).filter(r => r);
+  document.getElementById('deploymentModalCategory').innerText = 'FIELD OPERATION · ' + d.priority; document.getElementById('deploymentModalTitle').innerText = d.title;
   const body = document.getElementById('deploymentModalBody');
-  body.innerHTML =
-    (d.location ? '<div><span style="font-size:0.78rem; font-weight:700; color:var(--text-muted); text-transform:uppercase;">📍 Location</span><div style="margin-top:0.25rem; font-size:0.95rem;">' + esc(d.location) + '</div></div>' : '') +
-    '<div><span style="font-size:0.78rem; font-weight:700; color:var(--text-muted); text-transform:uppercase;">👥 Assigned Members (' + reporters.length + ')</span><div style="margin-top:0.5rem; display:flex; flex-wrap:wrap; gap:0.5rem;">' + reporters.map(r => '<span style="background:rgba(76,110,73,0.25); border:1px solid rgba(76,110,73,0.5); color:#9ae6b4; padding:0.35rem 0.75rem; border-radius:20px; font-size:0.82rem; font-weight:600; display:inline-flex; align-items:center; gap:0.4rem;">' + Utils.avatarByName(r, 'xs') + esc(r) + '</span>').join('') + '</div></div>' +
-    (d.venue_name || (d.venue_lat && d.venue_lon) ? '<div><span style="font-size:0.78rem; font-weight:700; color:var(--text-muted); text-transform:uppercase;">📍 Venue Geofence</span><div style="margin-top:0.25rem; font-size:0.9rem;">' + esc(d.venue_name || 'Unnamed venue') + (d.venue_lat && d.venue_lon ? ' · <span style="color:var(--text-muted);">' + esc(d.venue_lat) + ', ' + esc(d.venue_lon) + ' · ' + esc(d.venue_radius || 150) + ' m radius</span>' : '') + '</div></div>' : '') +
-    '<div><span style="font-size:0.78rem; font-weight:700; color:var(--text-muted); text-transform:uppercase;">📅 Created</span><div style="margin-top:0.25rem; font-size:0.9rem;">' + esc(Utils.fmtDateTime(d.created_at)) + '</div></div>' +
-    (d.description ? '<div><span style="font-size:0.78rem; font-weight:700; color:var(--text-muted); text-transform:uppercase;">📝 Instructions</span><div style="margin-top:0.4rem; font-size:0.9rem; white-space:pre-line; line-height:1.6; background:rgba(0,0,0,0.2); padding:0.75rem; border-radius:6px;">' + esc(d.description) + '</div></div>' : '') +
-    '<div style="font-size:0.75rem; color:var(--text-muted);">Created by <b>' + esc(d.createdBy || 'Admin') + '</b></div>';
-
-  const actions = document.getElementById('deploymentModalActions');
-  actions.innerHTML = (canManage ? '<button class="btn btn-ghost" id="pingDeployBtn" style="color:var(--accent-light);" type="button">🔔 Notify All</button>' : '') + (canManage ? '<button class="btn btn-ghost" id="archiveDeployBtn" style="color:var(--warning);" type="button">🗄 Archive</button>' : '');
-
+  body.innerHTML = (d.location ? '<div><span style="font-size:0.78rem; font-weight:700; color:var(--text-muted); text-transform:uppercase;">📍 Location</span><div style="margin-top:0.25rem; font-size:0.95rem;">' + esc(d.location) + '</div></div>' : '') + '<div><span style="font-size:0.78rem; font-weight:700; color:var(--text-muted); text-transform:uppercase;">👥 Assigned Members (' + reporters.length + ')</span><div style="margin-top:0.5rem; display:flex; flex-wrap:wrap; gap:0.5rem;">' + reporters.map(r => '<span style="background:rgba(76,110,73,0.25); border:1px solid rgba(76,110,73,0.5); color:#9ae6b4; padding:0.35rem 0.75rem; border-radius:20px; font-size:0.82rem; font-weight:600; display:inline-flex; align-items:center; gap:0.4rem;">' + Utils.avatarByName(r, 'xs') + esc(r) + '</span>').join('') + '</div></div>' + (d.venue_name || (d.venue_lat && d.venue_lon) ? '<div><span style="font-size:0.78rem; font-weight:700; color:var(--text-muted); text-transform:uppercase;">📍 Venue Geofence</span><div style="margin-top:0.25rem; font-size:0.9rem;">' + esc(d.venue_name || 'Unnamed venue') + (d.venue_lat && d.venue_lon ? ' · <span style="color:var(--text-muted);">' + esc(d.venue_lat) + ', ' + esc(d.venue_lon) + ' · ' + esc(d.venue_radius || 150) + ' m radius</span>' : '') + '</div></div>' : '') + '<div><span style="font-size:0.78rem; font-weight:700; color:var(--text-muted); text-transform:uppercase;">📅 Created</span><div style="margin-top:0.25rem; font-size:0.9rem;">' + esc(Utils.fmtDateTime(d.created_at)) + '</div></div>' + (d.description ? '<div><span style="font-size:0.78rem; font-weight:700; color:var(--text-muted); text-transform:uppercase;">📝 Instructions</span><div style="margin-top:0.4rem; font-size:0.9rem; white-space:pre-line; line-height:1.6; background:rgba(0,0,0,0.2); padding:0.75rem; border-radius:6px;">' + esc(d.description) + '</div></div>' : '') + '<div style="font-size:0.75rem; color:var(--text-muted);">Created by <b>' + esc(d.createdBy || 'Admin') + '</b></div>';
+  const actions = document.getElementById('deploymentModalActions'); actions.innerHTML = (canManage ? '<button class="btn btn-ghost" id="pingDeployBtn" style="color:var(--accent-light);" type="button">🔔 Notify All</button>' : '') + (canManage ? '<button class="btn btn-ghost" id="archiveDeployBtn" style="color:var(--warning);" type="button">🗄 Archive</button>' : '');
   if (canManage) {
-    const pingBtn = document.getElementById('pingDeployBtn');
-    if (pingBtn) pingBtn.addEventListener('click', async () => {
-      if (reporters.length === 0) { triggerNotificationToast('No members assigned.'); return; }
-      for (const r of reporters) { await dispatchPing(currentUser.name, r, '📡 Update on "' + d.title + '" — ' + (d.location || 'Location TBD')); }
-      await logAudit('notify_deployment', 'deployment', d.id, d.title, 'Notified ' + reporters.length + ' member(s)');
-      triggerNotificationToast('✓ Notified ' + reporters.length + ' member(s).');
-    });
-    const archiveBtn = document.getElementById('archiveDeployBtn');
-    if (archiveBtn) archiveBtn.addEventListener('click', () => archiveDeployment(d.id));
+    const pingBtn = document.getElementById('pingDeployBtn'); if (pingBtn) pingBtn.addEventListener('click', async () => { if (reporters.length === 0) { triggerNotificationToast('No members assigned.'); return; } for (const r of reporters) { await dispatchPing(currentUser.name, r, '📡 Update on "' + d.title + '" — ' + (d.location || 'Location TBD')); } await logAudit('notify_deployment', 'deployment', d.id, d.title, 'Notified ' + reporters.length + ' member(s)'); triggerNotificationToast('✓ Notified ' + reporters.length + ' member(s).'); });
+    const archiveBtn = document.getElementById('archiveDeployBtn'); if (archiveBtn) archiveBtn.addEventListener('click', () => archiveDeployment(d.id));
   }
-
   document.getElementById('deploymentProfileModal').classList.add('active');
 }
 
 async function archiveDeployment(deploymentId) {
-  if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; }
-  const d = deployments.find(x => String(x.id) === String(deploymentId));
-  if (!d) { triggerNotificationToast('Operation not found.'); return; }
-  if (!confirm('Archive this operation?')) return;
-  if (supabaseClient) {
-    try { const { data, error } = await supabaseClient.from('deployments').update({ archived: true }).eq('id', d.id).select(); if (error) throw error; if (!data || data.length === 0) throw new Error('Update blocked.'); } 
-    catch (err) { triggerNotificationToast('Archive failed: ' + err.message); return; }
-  }
-  d.archived = true;
-  await logAudit('archive_deployment', 'deployment', d.id, d.title, 'Assigned members: ' + (d.reporter || '—'));
-  flushCachedCollections(); document.getElementById('deploymentProfileModal').classList.remove('active');
-  rebuildApplicationDOMViews(); triggerNotificationToast('✓ Operation archived.');
+  if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; } const d = deployments.find(x => String(x.id) === String(deploymentId)); if (!d) { triggerNotificationToast('Operation not found.'); return; } if (!confirm('Archive this operation?')) return;
+  if (supabaseClient) { try { const { data, error } = await supabaseClient.from('deployments').update({ archived: true }).eq('id', d.id).select(); if (error) throw error; if (!data || data.length === 0) throw new Error('Update blocked.'); } catch (err) { triggerNotificationToast('Archive failed: ' + err.message); return; } }
+  d.archived = true; await logAudit('archive_deployment', 'deployment', d.id, d.title, 'Assigned members: ' + (d.reporter || '—')); flushCachedCollections(); document.getElementById('deploymentProfileModal').classList.remove('active'); rebuildApplicationDOMViews(); triggerNotificationToast('✓ Operation archived.');
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
-   SECTION 15: ASSIGNMENTS
-   ═══════════════════════════════════════════════════════════════════════ */
-
 function generateAssignmentsGrid() {
-  const container = document.getElementById('assignmentsGrid');
-  if (!container) return;
-  container.innerHTML = '';
-
-  const visible = assignments.filter(a => !a.archived);
-  const canManage = isPrivileged();
-
+  const container = document.getElementById('assignmentsGrid'); if (!container) return; container.innerHTML = ''; const visible = assignments.filter(a => !a.archived); const canManage = isPrivileged();
   if (visible.length === 0) { container.innerHTML = '<div class="card" style="grid-column:1/-1;text-align:center;color:var(--text-muted);">No tasks yet.</div>'; return; }
-
   visible.forEach(a => {
-    const card = document.createElement('div');
-    card.className = 'card';
-
-    let statusBadge = '<span class="status-badge status-active">PENDING</span>';
-    if (a.status === 'SUBMITTED') statusBadge = '<span class="status-badge status-review">📤 SUBMITTED</span>';
-    if (a.status === 'REVIEWED')  statusBadge = '<span class="status-badge status-published">✓ REVIEWED</span>';
-
-    const assignees = parseAssignees(a.assignee);
-    const isAssignee = isUserAssigned(a.assignee, currentUser.name);
-    const canView = isAssignee || canManage;
-    const isGroup = assignees.length > 1;
+    const card = document.createElement('div'); card.className = 'card';
+    let statusBadge = '<span class="status-badge status-active">PENDING</span>'; if (a.status === 'SUBMITTED') statusBadge = '<span class="status-badge status-review">📤 SUBMITTED</span>'; if (a.status === 'REVIEWED')  statusBadge = '<span class="status-badge status-published">✓ REVIEWED</span>';
+    const assignees = parseAssignees(a.assignee), isAssignee = isUserAssigned(a.assignee, currentUser.name), canView = isAssignee || canManage, isGroup = assignees.length > 1;
     const groupTag = isGroup ? '<span class="group-tag" title="Group task">👥 Group · ' + assignees.length + '</span> ' : '';
-
     let actionBtn = '';
-    if (canView) {
-      if (isAssignee && a.status === 'PENDING') actionBtn = '<button class="card-action-btn" data-submit-id="' + esc(a.id) + '" style="background:rgba(76,110,73,0.3); color:#9ae6b4; border-color:rgba(76,110,73,0.6);" type="button">📤 Submit Work</button>';
-      else if (a.submitted_by) actionBtn = '<button class="card-action-btn" data-submit-id="' + esc(a.id) + '" type="button">👁 View Submission</button>';
-      else actionBtn = '<button class="card-action-btn" data-submit-id="' + esc(a.id) + '" type="button">👁 View Task</button>';
-    }
-
-    card.innerHTML =
-      '<div style="display:flex;justify-content:space-between;align-items:start;gap:0.5rem;flex-wrap:wrap;"><div class="card-title" style="font-size:1.05rem;flex:1;min-width:0;">' + esc(a.title) + '</div><div style="display:flex;gap:0.35rem;align-items:center;flex-shrink:0;">' + groupTag + statusBadge + '</div></div>' +
-      (a.description ? '<div style="font-size:0.82rem;color:var(--text-muted); white-space:pre-line; line-height:1.5;">' + esc(a.description) + '</div>' : '') +
-      '<div class="card-assignee-row"><span style="font-size:0.82rem;color:var(--text-muted);">👤 Assigned to:</span> ' + renderAssigneeChips(a.assignee) + '</div>' +
-      (a.due_date ? '<div style="font-size:0.8rem;color:var(--text-muted);">📅 Due: ' + esc(a.due_date) + '</div>' : '') +
-      (a.submitted_by ? '<div style="font-size:0.78rem; color:#9ae6b4;">📎 Submitted by ' + esc(a.submitted_by) + ' on ' + esc(Utils.fmtDate(a.submitted_at)) + '</div>' : '') +
-      (actionBtn ? '<div class="card-action-row">' + actionBtn + '</div>' : '') +
-      (canManage ? '<div class="card-action-row"><button class="card-action-btn archive-btn" data-asg-archive="' + esc(a.id) + '" type="button">🗄 Archive</button></div>' : '') +
-      formatCreatedBy({ creator: a.created_by, created_at: a.created_at });
+    if (canView) { if (isAssignee && a.status === 'PENDING') actionBtn = '<button class="card-action-btn" data-submit-id="' + esc(a.id) + '" style="background:rgba(76,110,73,0.3); color:#9ae6b4; border-color:rgba(76,110,73,0.6);" type="button">📤 Submit Work</button>'; else if (a.submitted_by) actionBtn = '<button class="card-action-btn" data-submit-id="' + esc(a.id) + '" type="button">👁 View Submission</button>'; else actionBtn = '<button class="card-action-btn" data-submit-id="' + esc(a.id) + '" type="button">👁 View Task</button>'; }
+    card.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:start;gap:0.5rem;flex-wrap:wrap;"><div class="card-title" style="font-size:1.05rem;flex:1;min-width:0;">' + esc(a.title) + '</div><div style="display:flex;gap:0.35rem;align-items:center;flex-shrink:0;">' + groupTag + statusBadge + '</div></div>' + (a.description ? '<div style="font-size:0.82rem;color:var(--text-muted); white-space:pre-line; line-height:1.5;">' + esc(a.description) + '</div>' : '') + '<div class="card-assignee-row"><span style="font-size:0.82rem;color:var(--text-muted);">👤 Assigned to:</span> ' + renderAssigneeChips(a.assignee) + '</div>' + (a.due_date ? '<div style="font-size:0.8rem;color:var(--text-muted);">📅 Due: ' + esc(a.due_date) + '</div>' : '') + (a.submitted_by ? '<div style="font-size:0.78rem; color:#9ae6b4;">📎 Submitted by ' + esc(a.submitted_by) + ' on ' + esc(Utils.fmtDate(a.submitted_at)) + '</div>' : '') + (actionBtn ? '<div class="card-action-row">' + actionBtn + '</div>' : '') + (canManage ? '<div class="card-action-row"><button class="card-action-btn archive-btn" data-asg-archive="' + esc(a.id) + '" type="button">🗄 Archive</button></div>' : '') + formatCreatedBy({ creator: a.created_by, created_at: a.created_at });
     container.appendChild(card);
   });
-
-  container.querySelectorAll('[data-submit-id]').forEach(btn => btn.addEventListener('click', () => openSubmissionModal(btn.dataset.submitId)));
-  container.querySelectorAll('[data-asg-archive]').forEach(btn => btn.addEventListener('click', () => archiveAssignment(btn.dataset.asgArchive)));
+  container.querySelectorAll('[data-submit-id]').forEach(btn => btn.addEventListener('click', () => openSubmissionModal(btn.dataset.submitId))); container.querySelectorAll('[data-asg-archive]').forEach(btn => btn.addEventListener('click', () => archiveAssignment(btn.dataset.asgArchive)));
 }
 
 function populateAssigneeCheckboxes() {
-  const container = document.getElementById('assigneeRadioList');
-  const searchInput = document.getElementById('assigneeSearchInput');
-  if (!container) return;
-
-  const q = (searchInput?.value || '').trim().toLowerCase();
-  const staffUsers = registeredUsersDB.filter(u => isAssignable(u.role)).filter(u => !q || u.name.toLowerCase().includes(q));
-
+  const container = document.getElementById('assigneeRadioList'), searchInput = document.getElementById('assigneeSearchInput'); if (!container) return;
+  const q = (searchInput?.value || '').trim().toLowerCase(); const staffUsers = registeredUsersDB.filter(u => isAssignable(u.role)).filter(u => !q || u.name.toLowerCase().includes(q));
   if (staffUsers.length === 0) { container.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;padding:0.5rem;">' + (q ? 'No members match "' + esc(q) + '".' : 'No staff members available. Create staff accounts first.') + '</div>'; return; }
-
   container.innerHTML = staffUsers.map(u => {
     const checked = assigneeSelection.has(u.name) ? ' checked' : '';
-    return '<label style="display:flex; align-items:center; gap:0.75rem; padding:0.5rem; border-radius:6px; cursor:pointer;">' +
-      '<input type="checkbox" value="' + esc(u.name) + '" data-assignee-checkbox' + checked + ' style="width:18px; height:18px; accent-color:var(--accent-light); cursor:pointer;">' +
-      '<div style="display:flex; align-items:center; gap:0.5rem; flex:1;">' + Utils.avatarHtml(u, 'sm') + '<span style="font-weight:600; font-size:0.9rem;">' + esc(u.name) + '</span><span style="font-size:0.7rem; color:var(--text-muted); text-transform:uppercase;">' + esc(u.role) + '</span></div></label>';
+    return '<label style="display:flex; align-items:center; gap:0.75rem; padding:0.5rem; border-radius:6px; cursor:pointer;">' + '<input type="checkbox" value="' + esc(u.name) + '" data-assignee-checkbox' + checked + ' style="width:18px; height:18px; accent-color:var(--accent-light); cursor:pointer;">' + '<div style="display:flex; align-items:center; gap:0.5rem; flex:1;">' + Utils.avatarHtml(u, 'sm') + '<span style="font-weight:600; font-size:0.9rem;">' + esc(u.name) + '</span><span style="font-size:0.7rem; color:var(--text-muted); text-transform:uppercase;">' + esc(u.role) + '</span></div></label>';
   }).join('');
-
-  container.querySelectorAll('input[data-assignee-checkbox]').forEach(cb => {
-    cb.addEventListener('change', () => { if (cb.checked) assigneeSelection.add(cb.value); else assigneeSelection.delete(cb.value); });
-  });
+  container.querySelectorAll('input[data-assignee-checkbox]').forEach(cb => { cb.addEventListener('change', () => { if (cb.checked) assigneeSelection.add(cb.value); else assigneeSelection.delete(cb.value); }); });
 }
 
 function openAssignmentModal() {
-  assigneeSelection.clear();
-  const s = document.getElementById('assigneeSearchInput'); if (s) s.value = '';
-  populateAssigneeCheckboxes();
-  document.getElementById('addAssignmentModal').classList.add('active');
-  setTimeout(() => s?.focus(), 100);
+  assigneeSelection.clear(); const s = document.getElementById('assigneeSearchInput'); if (s) s.value = ''; populateAssigneeCheckboxes(); document.getElementById('addAssignmentModal').classList.add('active'); setTimeout(() => s?.focus(), 100);
 }
 
 function openSubmissionModal(assignmentId) {
-  const a = assignments.find(x => String(x.id) === String(assignmentId));
-  if (!a) return;
-  activeSubmissionId = a.id;
-
-  const isAssignee = isUserAssigned(a.assignee, currentUser.name);
-  const canManage = isPrivileged();
-  const canSubmit = isAssignee && a.status === 'PENDING';
-  const canReview = canManage && a.status === 'SUBMITTED';
-  const isReadOnlyForAdmin = canManage && !isAssignee;
-  const assignees = parseAssignees(a.assignee);
-  const isGroup = assignees.length > 1;
-
-  document.getElementById('submissionModalCategory').innerText = 'TASK · ' + (a.priority || 'MEDIUM') + (isGroup ? ' · GROUP (' + assignees.length + ')' : '');
-  document.getElementById('submissionModalTitle').innerText = a.title;
-
-  const body = document.getElementById('submissionModalBody');
-  const footer = document.getElementById('submissionModalFooter');
-
+  const a = assignments.find(x => String(x.id) === String(assignmentId)); if (!a) return; activeSubmissionId = a.id;
+  const isAssignee = isUserAssigned(a.assignee, currentUser.name), canManage = isPrivileged(), canSubmit = isAssignee && a.status === 'PENDING', canReview = canManage && a.status === 'SUBMITTED', isReadOnlyForAdmin = canManage && !isAssignee, assignees = parseAssignees(a.assignee), isGroup = assignees.length > 1;
+  document.getElementById('submissionModalCategory').innerText = 'TASK · ' + (a.priority || 'MEDIUM') + (isGroup ? ' · GROUP (' + assignees.length + ')' : ''); document.getElementById('submissionModalTitle').innerText = a.title;
+  const body = document.getElementById('submissionModalBody'), footer = document.getElementById('submissionModalFooter');
   if (canSubmit) {
     const existingFile = a.submission_file ? '<div style="margin-top:0.4rem;"><a href="#" data-download-file="' + esc(a.submission_file) + '" class="btn btn-ghost" style="font-size:0.78rem;text-decoration:none;">⬇ Current attachment</a></div>' : '';
-    body.innerHTML =
-      (a.description ? '<div><span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Description</span><div style="margin-top:0.25rem;font-size:0.9rem;white-space:pre-line;line-height:1.5;">' + esc(a.description) + '</div></div>' : '') +
-      (isGroup ? '<div><span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Team Members Assigned</span><div style="margin-top:0.4rem;display:flex;flex-wrap:wrap;gap:0.35rem;">' + assignees.map(n => '<span class="assignee-chip">' + esc(n) + '</span>').join('') + '</div><div style="font-size:0.75rem; color:var(--text-muted); margin-top:0.5rem;">Any one of you can submit. The task will close for everyone once submitted.</div></div>' : '') +
-      '<div><label class="form-label">Your Work / Report</label><textarea class="form-input" id="submissionText" rows="6" placeholder="Describe your progress, findings, or next steps..." style="font-family:var(--font-body); resize:vertical;">' + esc(a.submission_text || '') + '</textarea></div>' +
-      '<div><label class="form-label">Attach File (optional)</label><input type="file" id="submissionFile" class="form-input" style="padding:0.5rem;" accept=".pdf,.doc,.docx,.txt,.jpg,.png,.zip">' + existingFile + '</div>' +
-      '<div style="font-size:0.75rem;color:var(--text-muted);">Submitting as <b>' + esc(currentUser.name) + '</b></div>';
+    body.innerHTML = (a.description ? '<div><span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Description</span><div style="margin-top:0.25rem;font-size:0.9rem;white-space:pre-line;line-height:1.5;">' + esc(a.description) + '</div></div>' : '') + (isGroup ? '<div><span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Team Members Assigned</span><div style="margin-top:0.4rem;display:flex;flex-wrap:wrap;gap:0.35rem;">' + assignees.map(n => '<span class="assignee-chip">' + esc(n) + '</span>').join('') + '</div><div style="font-size:0.75rem; color:var(--text-muted); margin-top:0.5rem;">Any one of you can submit. The task will close for everyone once submitted.</div></div>' : '') + '<div><label class="form-label">Your Work / Report</label><textarea class="form-input" id="submissionText" rows="6" placeholder="Describe your progress, findings, or next steps..." style="font-family:var(--font-body); resize:vertical;">' + esc(a.submission_text || '') + '</textarea></div>' + '<div><label class="form-label">Attach File (optional)</label><input type="file" id="submissionFile" class="form-input" style="padding:0.5rem;" accept=".pdf,.doc,.docx,.txt,.jpg,.png,.zip">' + existingFile + '</div>' + '<div style="font-size:0.75rem;color:var(--text-muted);">Submitting as <b>' + esc(currentUser.name) + '</b></div>';
     footer.innerHTML = '<button class="btn btn-ghost" data-close="assignmentSubmissionModal" type="button">Cancel</button><button class="btn btn-primary" id="confirmSubmitBtn" type="button">📤 Submit Task</button>';
     document.getElementById('confirmSubmitBtn').addEventListener('click', submitAssignment);
   } else {
     const readOnlyBanner = isReadOnlyForAdmin && a.status === 'PENDING' ? '<div style="background:rgba(139,92,246,0.15); border:1px solid rgba(139,92,246,0.4); border-radius:8px; padding:0.85rem 1rem; font-size:0.85rem; color:#ddd6fe; display:flex; gap:0.6rem; align-items:center;"><span style="font-size:1.2rem;">🔒</span><span>Only the assigned member(s) can submit output for this task. You are viewing in read-only mode.</span></div>' : '';
-
-    body.innerHTML =
-      readOnlyBanner +
-      '<div><span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Assigned To' + (isGroup ? ' (' + assignees.length + ')' : '') + '</span><div style="margin-top:0.4rem;display:flex;flex-wrap:wrap;gap:0.35rem;">' + renderAssigneeChips(a.assignee) + '</div></div>' +
-      '<div><span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Submitted By</span><div style="margin-top:0.25rem;font-size:0.95rem;">' + esc(a.submitted_by || '—') + '</div></div>' +
-      '<div><span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Submitted At</span><div style="margin-top:0.25rem;font-size:0.9rem;">' + esc(Utils.fmtDateTime(a.submitted_at)) + '</div></div>' +
-      (a.submission_text ? '<div><span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Work Submitted</span><div style="margin-top:0.4rem;font-size:0.9rem;white-space:pre-line;line-height:1.6;background:rgba(0,0,0,0.2);padding:0.75rem;border-radius:6px;">' + esc(a.submission_text) + '</div></div>' : '') +
-      (a.submission_file ? '<div><span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Attached File</span><div style="margin-top:0.4rem;"><a href="#" data-download-file="' + esc(a.submission_file) + '" class="btn btn-ghost" style="font-size:0.8rem;text-decoration:none;">⬇ Download Attachment</a></div></div>' : '') +
-      (a.review_notes ? '<div><span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Admin Review</span><div style="margin-top:0.4rem;font-size:0.85rem;">' + esc(a.review_notes) + '</div></div>' : '');
-
-    let footerHtml = '<button class="btn btn-ghost" data-close="assignmentSubmissionModal" type="button">Close</button>';
-    if (canReview) footerHtml = '<button class="btn btn-ghost" id="rejectSubmissionBtn" style="color:var(--warning);" type="button">↩ Send Back</button><button class="btn btn-primary" id="approveSubmissionBtn" type="button">✓ Approve</button>';
+    body.innerHTML = readOnlyBanner + '<div><span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Assigned To' + (isGroup ? ' (' + assignees.length + ')' : '') + '</span><div style="margin-top:0.4rem;display:flex;flex-wrap:wrap;gap:0.35rem;">' + renderAssigneeChips(a.assignee) + '</div></div>' + '<div><span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Submitted By</span><div style="margin-top:0.25rem;font-size:0.95rem;">' + esc(a.submitted_by || '—') + '</div></div>' + '<div><span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Submitted At</span><div style="margin-top:0.25rem;font-size:0.9rem;">' + esc(Utils.fmtDateTime(a.submitted_at)) + '</div></div>' + (a.submission_text ? '<div><span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Work Submitted</span><div style="margin-top:0.4rem;font-size:0.9rem;white-space:pre-line;line-height:1.6;background:rgba(0,0,0,0.2);padding:0.75rem;border-radius:6px;">' + esc(a.submission_text) + '</div></div>' : '') + (a.submission_file ? '<div><span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Attached File</span><div style="margin-top:0.4rem;"><a href="#" data-download-file="' + esc(a.submission_file) + '" class="btn btn-ghost" style="font-size:0.8rem;text-decoration:none;">⬇ Download Attachment</a></div></div>' : '') + (a.review_notes ? '<div><span style="font-size:0.78rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Admin Review</span><div style="margin-top:0.4rem;font-size:0.85rem;">' + esc(a.review_notes) + '</div></div>' : '');
+    let footerHtml = '<button class="btn btn-ghost" data-close="assignmentSubmissionModal" type="button">Close</button>'; if (canReview) footerHtml = '<button class="btn btn-ghost" id="rejectSubmissionBtn" style="color:var(--warning);" type="button">↩ Send Back</button><button class="btn btn-primary" id="approveSubmissionBtn" type="button">✓ Approve</button>';
     footer.innerHTML = footerHtml;
-
-    if (canReview) {
-      document.getElementById('approveSubmissionBtn').addEventListener('click', () => reviewSubmission(true));
-      document.getElementById('rejectSubmissionBtn').addEventListener('click', () => reviewSubmission(false));
-    }
+    if (canReview) { document.getElementById('approveSubmissionBtn').addEventListener('click', () => reviewSubmission(true)); document.getElementById('rejectSubmissionBtn').addEventListener('click', () => reviewSubmission(false)); }
   }
-
-  body.querySelectorAll('[data-download-file]').forEach(a2 => {
-    a2.addEventListener('click', async (e) => {
-      e.preventDefault();
-      const url = await Utils.signedUrl(supabaseClient, CONFIG.STORAGE_BUCKET, a2.dataset.downloadFile);
-      if (url) window.open(url, '_blank'); else triggerNotificationToast('Could not generate download link.');
-    });
-  });
-
+  body.querySelectorAll('[data-download-file]').forEach(a2 => { a2.addEventListener('click', async (e) => { e.preventDefault(); const url = await Utils.signedUrl(supabaseClient, CONFIG.STORAGE_BUCKET, a2.dataset.downloadFile); if (url) window.open(url, '_blank'); else triggerNotificationToast('Could not generate download link.'); }); });
   document.getElementById('assignmentSubmissionModal').classList.add('active');
 }
 
 async function submitAssignment() {
-  const a = assignments.find(x => String(x.id) === String(activeSubmissionId));
-  if (!a) return;
-  if (!isUserAssigned(a.assignee, currentUser.name)) { triggerNotificationToast('Only the assigned member(s) can submit this task.'); return; }
-  const text = document.getElementById('submissionText').value.trim();
-  const fileInput = document.getElementById('submissionFile');
-  const file = fileInput && fileInput.files[0];
-  if (!text && !file) { triggerNotificationToast('Please provide work or attach a file.'); return; }
-
-  let filePath = a.submission_file || null;
-  if (file) {
-    try { filePath = await Utils.uploadFile(supabaseClient, CONFIG.STORAGE_BUCKET, 'tasks/' + a.id, file); } 
-    catch (err) { triggerNotificationToast(err.message); return; }
-  }
-
+  const a = assignments.find(x => String(x.id) === String(activeSubmissionId)); if (!a) return; if (!isUserAssigned(a.assignee, currentUser.name)) { triggerNotificationToast('Only the assigned member(s) can submit this task.'); return; }
+  const text = document.getElementById('submissionText').value.trim(); const fileInput = document.getElementById('submissionFile'); const file = fileInput && fileInput.files[0]; if (!text && !file) { triggerNotificationToast('Please provide work or attach a file.'); return; }
+  let filePath = a.submission_file || null; if (file) { try { filePath = await Utils.uploadFile(supabaseClient, CONFIG.STORAGE_BUCKET, 'tasks/' + a.id, file); } catch (err) { triggerNotificationToast(err.message); return; } }
   const updates = { submission_text: text, submission_file: filePath, submitted_by: currentUser.name, submitted_at: new Date().toISOString(), status: 'SUBMITTED' };
-  if (supabaseClient) {
-    try { const { data, error } = await supabaseClient.from('assignments').update(updates).eq('id', a.id).select(); if (error) throw error; if (!data || data.length === 0) throw new Error('Update blocked.'); } 
-    catch (err) { triggerNotificationToast('Backend error: ' + err.message); return; }
-  }
-  Object.assign(a, updates);
-
-  const notifyList = new Set(parseAssignees(a.assignee));
-  if (a.created_by) notifyList.add(a.created_by);
-  for (const person of notifyList) {
-    if (person.toLowerCase() === currentUser.name.toLowerCase()) continue;
-    await dispatchPing(currentUser.name, person, '📤 ' + currentUser.name + ' submitted: "' + a.title + '"');
-  }
-
-  await logAudit('submit_task', 'assignment', a.id, a.title, 'Submitted by ' + currentUser.name);
-  flushCachedCollections(); document.getElementById('assignmentSubmissionModal').classList.remove('active');
-  generateAssignmentsGrid(); triggerNotificationToast('✓ Task submitted.');
+  if (supabaseClient) { try { const { data, error } = await supabaseClient.from('assignments').update(updates).eq('id', a.id).select(); if (error) throw error; if (!data || data.length === 0) throw new Error('Update blocked.'); } catch (err) { triggerNotificationToast('Backend error: ' + err.message); return; } }
+  Object.assign(a, updates); const notifyList = new Set(parseAssignees(a.assignee)); if (a.created_by) notifyList.add(a.created_by);
+  for (const person of notifyList) { if (person.toLowerCase() === currentUser.name.toLowerCase()) continue; await dispatchPing(currentUser.name, person, '📤 ' + currentUser.name + ' submitted: "' + a.title + '"'); }
+  await logAudit('submit_task', 'assignment', a.id, a.title, 'Submitted by ' + currentUser.name); flushCachedCollections(); document.getElementById('assignmentSubmissionModal').classList.remove('active'); generateAssignmentsGrid(); triggerNotificationToast('✓ Task submitted.');
 }
 
 async function reviewSubmission(approved) {
-  if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; }
-  const a = assignments.find(x => String(x.id) === String(activeSubmissionId));
-  if (!a) return;
+  if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; } const a = assignments.find(x => String(x.id) === String(activeSubmissionId)); if (!a) return;
   const updates = { status: approved ? 'REVIEWED' : 'PENDING', reviewed_by: currentUser.name, reviewed_at: new Date().toISOString(), review_notes: approved ? 'Approved by ' + currentUser.name : 'Returned for revision' };
-  if (supabaseClient) {
-    try { const { error } = await supabaseClient.from('assignments').update(updates).eq('id', a.id); if (error) throw error; } 
-    catch (err) { triggerNotificationToast('Backend error: ' + err.message); return; }
-  }
-  Object.assign(a, updates);
-  await logAudit(approved ? 'approve_submission' : 'reject_submission', 'assignment', a.id, a.title, approved ? 'Approved' : 'Returned');
-
-  for (const person of parseAssignees(a.assignee)) {
-    if (person.toLowerCase() === currentUser.name.toLowerCase()) continue;
-    await dispatchPing(currentUser.name, person, approved ? '✅ Task "' + a.title + '" was approved.' : '↩ Task "' + a.title + '" needs revision.');
-  }
-
-  flushCachedCollections(); document.getElementById('assignmentSubmissionModal').classList.remove('active');
-  generateAssignmentsGrid(); triggerNotificationToast(approved ? '✓ Approved.' : '↩ Returned.');
+  if (supabaseClient) { try { const { error } = await supabaseClient.from('assignments').update(updates).eq('id', a.id); if (error) throw error; } catch (err) { triggerNotificationToast('Backend error: ' + err.message); return; } }
+  Object.assign(a, updates); await logAudit(approved ? 'approve_submission' : 'reject_submission', 'assignment', a.id, a.title, approved ? 'Approved' : 'Returned');
+  for (const person of parseAssignees(a.assignee)) { if (person.toLowerCase() === currentUser.name.toLowerCase()) continue; await dispatchPing(currentUser.name, person, approved ? '✅ Task "' + a.title + '" was approved.' : '↩ Task "' + a.title + '" needs revision.'); }
+  flushCachedCollections(); document.getElementById('assignmentSubmissionModal').classList.remove('active'); generateAssignmentsGrid(); triggerNotificationToast(approved ? '✓ Approved.' : '↩ Returned.');
 }
 
 async function archiveAssignment(asgId) {
-  if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; }
-  const a = assignments.find(x => String(x.id) === String(asgId));
-  if (!a) return;
-  if (!confirm('Archive this task?')) return;
-  if (supabaseClient) {
-    try { const { data, error } = await supabaseClient.from('assignments').update({ archived: true }).eq('id', a.id).select(); if (error) throw error; if (!data || data.length === 0) throw new Error('Update blocked.'); } 
-    catch (err) { triggerNotificationToast('Backend error: ' + err.message); return; }
-  }
-  a.archived = true;
-  await logAudit('archive_assignment', 'assignment', a.id, a.title, 'Archived');
-  flushCachedCollections(); rebuildApplicationDOMViews(); triggerNotificationToast('Task archived.');
+  if (!isPrivileged()) { triggerNotificationToast('Admin access required.'); return; } const a = assignments.find(x => String(x.id) === String(asgId)); if (!a) return; if (!confirm('Archive this task?')) return;
+  if (supabaseClient) { try { const { data, error } = await supabaseClient.from('assignments').update({ archived: true }).eq('id', a.id).select(); if (error) throw error; if (!data || data.length === 0) throw new Error('Update blocked.'); } catch (err) { triggerNotificationToast('Backend error: ' + err.message); return; } }
+  a.archived = true; await logAudit('archive_assignment', 'assignment', a.id, a.title, 'Archived'); flushCachedCollections(); rebuildApplicationDOMViews(); triggerNotificationToast('Task archived.');
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   SECTION 16: EVENTS + CALENDAR
+   SECTION 8: EVENTS & ATTENDANCE
    ═══════════════════════════════════════════════════════════════════════ */
 
 function generateEventsTrackerChecklist() {
-  const container = document.getElementById('eventsChecklistContainer');
-  if (!container) return;
-  container.innerHTML = '';
+  const container = document.getElementById('eventsChecklistContainer'); if (!container) return; container.innerHTML = '';
   if (events.length === 0) { container.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;padding:0.5rem;">No upcoming events.</div>'; return; }
   const canManage = isPrivileged();
   events.forEach(evt => {
-    const div = document.createElement('div');
-    div.className = 'event-row' + (evt.completed ? ' done' : '');
+    const div = document.createElement('div'); div.className = 'event-row' + (evt.completed ? ' done' : '');
     div.innerHTML = '<div><div style="font-weight:600;">' + esc(evt.name) + '</div><div style="font-size:0.75rem;color:var(--text-muted);">' + esc(evt.date || '') + '</div></div>' + (canManage ? '<button class="event-delete-btn" data-evt-del="' + esc(evt.id) + '" type="button" title="Delete event">✕</button>' : '');
     container.appendChild(div);
   });
@@ -1379,695 +626,214 @@ function generateEventsTrackerChecklist() {
 }
 
 async function deleteEvent(eventId) {
-  if (!isPrivileged()) { triggerNotificationToast('Only Admin / Editor in Chief can delete events.'); return; }
-  const evt = events.find(e => String(e.id) === String(eventId));
-  if (!evt) return;
-  if (!confirm('Delete event "' + evt.name + '"?')) return;
-
-  if (supabaseClient) {
-    try { const { error } = await supabaseClient.from('events').delete().eq('id', evt.id); if (error) throw error; } 
-    catch (err) { triggerNotificationToast('Delete failed: ' + err.message); return; }
-  }
-  events = events.filter(e => String(e.id) !== String(evt.id));
-  await logAudit('delete_event', 'event', evt.id, evt.name, 'Deleted');
-  flushCachedCollections(); generateEventsTrackerChecklist(); generateDeadlineCalendarGrid();
-  triggerNotificationToast('✓ Event deleted.');
+  if (!isPrivileged()) { triggerNotificationToast('Only Admin / Editor in Chief can delete events.'); return; } const evt = events.find(e => String(e.id) === String(eventId)); if (!evt) return; if (!confirm('Delete event "' + evt.name + '"?')) return;
+  if (supabaseClient) { try { const { error } = await supabaseClient.from('events').delete().eq('id', evt.id); if (error) throw error; } catch (err) { triggerNotificationToast('Delete failed: ' + err.message); return; } }
+  events = events.filter(e => String(e.id) !== String(evt.id)); await logAudit('delete_event', 'event', evt.id, evt.name, 'Deleted'); flushCachedCollections(); generateEventsTrackerChecklist(); generateDeadlineCalendarGrid(); triggerNotificationToast('✓ Event deleted.');
 }
 
 function generateDeadlineCalendarGrid() {
-  const container = document.getElementById('calendarMatrixLayout');
-  const monthYearLabel = document.getElementById('calMonthYear');
-  if (!container) return;
-  container.innerHTML = '';
-  const monthNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
-  if (monthYearLabel) monthYearLabel.innerText = monthNames[calendarMonth] + ' ' + calendarYear;
-  const firstDay = new Date(calendarYear, calendarMonth, 1).getDay();
-  const daysInMonth = new Date(calendarYear, calendarMonth + 1, 0).getDate();
-  const todayIso = Utils.todayLocalISO();
-
-  for (let i = 0; i < firstDay; i++) {
-    const empty = document.createElement('div'); empty.className = 'cal-cell cal-cell-empty'; empty.style.opacity = '0.3'; container.appendChild(empty);
-  }
-
+  const container = document.getElementById('calendarMatrixLayout'), monthYearLabel = document.getElementById('calMonthYear'); if (!container) return; container.innerHTML = '';
+  const monthNames = ['January','February','March','April','May','June','July','August','September','October','November','December']; if (monthYearLabel) monthYearLabel.innerText = monthNames[calendarMonth] + ' ' + calendarYear;
+  const firstDay = new Date(calendarYear, calendarMonth, 1).getDay(), daysInMonth = new Date(calendarYear, calendarMonth + 1, 0).getDate(), todayIso = Utils.todayLocalISO();
+  for (let i = 0; i < firstDay; i++) { const empty = document.createElement('div'); empty.className = 'cal-cell cal-cell-empty'; empty.style.opacity = '0.3'; container.appendChild(empty); }
   for (let day = 1; day <= daysInMonth; day++) {
-    const cell = document.createElement('div'); cell.className = 'cal-cell';
-    const dateStr = calendarYear + '-' + String(calendarMonth + 1).padStart(2, '0') + '-' + String(day).padStart(2, '0');
-    const dayProjects = projects.filter(p => p.deadline === dateStr && !p.archived);
-    const dayTasks    = assignments.filter(a => a.due_date === dateStr && !a.archived);
-    const dayEvents   = events.filter(e => e.date === dateStr && !e.archived);
+    const cell = document.createElement('div'); cell.className = 'cal-cell'; const dateStr = calendarYear + '-' + String(calendarMonth + 1).padStart(2, '0') + '-' + String(day).padStart(2, '0');
+    const dayProjects = projects.filter(p => p.deadline === dateStr && !p.archived), dayTasks = assignments.filter(a => a.due_date === dateStr && !a.archived), dayEvents = events.filter(e => e.date === dateStr && !e.archived);
     const hasP = dayProjects.length > 0, hasT = dayTasks.length > 0, hasE = dayEvents.length > 0, hasAny = hasP || hasT || hasE;
-
-    if (dateStr === todayIso) cell.classList.add('cal-today');
-    if (hasAny) { cell.classList.add('has-items'); if (hasP) cell.classList.add('has-projects'); if (hasT) cell.classList.add('has-tasks'); if (hasE) cell.classList.add('has-events'); }
-
+    if (dateStr === todayIso) cell.classList.add('cal-today'); if (hasAny) { cell.classList.add('has-items'); if (hasP) cell.classList.add('has-projects'); if (hasT) cell.classList.add('has-tasks'); if (hasE) cell.classList.add('has-events'); }
     const numEl = document.createElement('div'); numEl.className = 'cal-num'; numEl.textContent = day; cell.appendChild(numEl);
-
-    if (hasAny) {
-      const dots = document.createElement('div'); dots.className = 'cal-dots';
-      if (hasP) dots.appendChild(Utils.el('span', { class: 'cal-dot dot-project', title: dayProjects.length + ' project(s)' }));
-      if (hasT) dots.appendChild(Utils.el('span', { class: 'cal-dot dot-task', title: dayTasks.length + ' task(s)' }));
-      if (hasE) dots.appendChild(Utils.el('span', { class: 'cal-dot dot-event', title: dayEvents.length + ' event(s)' }));
-      cell.appendChild(dots);
-    }
-
+    if (hasAny) { const dots = document.createElement('div'); dots.className = 'cal-dots'; if (hasP) dots.appendChild(Utils.el('span', { class: 'cal-dot dot-project', title: dayProjects.length + ' project(s)' })); if (hasT) dots.appendChild(Utils.el('span', { class: 'cal-dot dot-task', title: dayTasks.length + ' task(s)' })); if (hasE) dots.appendChild(Utils.el('span', { class: 'cal-dot dot-event', title: dayEvents.length + ' event(s)' })); cell.appendChild(dots); }
     dayProjects.forEach(p => { const entry = document.createElement('div'); entry.className = 'cal-entry cal-entry-project'; entry.innerText = '📋 ' + p.title; cell.appendChild(entry); });
     dayTasks.forEach(t => { const entry = document.createElement('div'); entry.className = 'cal-entry cal-entry-task'; entry.style.background = 'rgba(139, 92, 246, 0.4)'; entry.innerText = '🔔 ' + t.title; cell.appendChild(entry); });
     dayEvents.forEach(e => { const entry = document.createElement('div'); entry.className = 'cal-entry cal-entry-event'; entry.style.background = 'rgba(251, 211, 141, 0.3)'; entry.innerText = '📌 ' + e.name; cell.appendChild(entry); });
-
     cell.addEventListener('click', () => openCalendarDayModal(dateStr)); container.appendChild(cell);
   }
 }
 
 function openCalendarDayModal(dateStr) {
-  const title = document.getElementById('calendarDayTitle');
-  const body = document.getElementById('calendarDayBody');
-  if (!title || !body) return;
-  const d = Utils.localDate(dateStr);
-  title.innerText = '📅 ' + d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
-  const dayProjects = projects.filter(p => p.deadline === dateStr && !p.archived);
-  const dayTasks = assignments.filter(a => a.due_date === dateStr && !a.archived);
-  const dayEvents = events.filter(e => e.date === dateStr && !e.archived);
-
-  if (dayProjects.length === 0 && dayTasks.length === 0 && dayEvents.length === 0) {
-    body.innerHTML = '<div style="text-align:center; color:var(--text-muted); padding:2rem;">No items scheduled on this date.</div>';
-    document.getElementById('calendarDayModal').classList.add('active'); return;
-  }
+  const title = document.getElementById('calendarDayTitle'), body = document.getElementById('calendarDayBody'); if (!title || !body) return; const d = Utils.localDate(dateStr); title.innerText = '📅 ' + d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  const dayProjects = projects.filter(p => p.deadline === dateStr && !p.archived), dayTasks = assignments.filter(a => a.due_date === dateStr && !a.archived), dayEvents = events.filter(e => e.date === dateStr && !e.archived);
+  if (dayProjects.length === 0 && dayTasks.length === 0 && dayEvents.length === 0) { body.innerHTML = '<div style="text-align:center; color:var(--text-muted); padding:2rem;">No items scheduled on this date.</div>'; document.getElementById('calendarDayModal').classList.add('active'); return; }
   let html = '';
-  dayProjects.forEach(p => {
-    html += '<div class="cal-day-item"><div class="cal-item-title">📋 ' + esc(p.title) + '</div><div class="cal-item-meta"><span>📁 Project</span><span>Status: <b>' + esc(p.status || 'ACTIVE') + '</b></span><span>Priority: <b>' + esc(p.priority || 'MEDIUM') + '</b></span></div>' + (p.reporter ? '<div class="cal-item-meta"><span>👤 Assigned to <b>' + esc(p.reporter) + '</b></span></div>' : '') + (p.notes ? '<div class="cal-item-notes">' + esc(p.notes) + '</div>' : '') + '</div>';
-  });
-  dayTasks.forEach(t => {
-    html += '<div class="cal-day-item" style="border-left-color:#8b5cf6;"><div class="cal-item-title">🔔 ' + esc(t.title) + '</div><div class="cal-item-meta"><span>👤 Task</span><span>Assignee: <b>' + esc(t.assignee || '—') + '</b></span><span>Status: <b>' + esc(t.status || 'PENDING') + '</b></span></div>' + (t.description ? '<div class="cal-item-notes">' + esc(t.description) + '</div>' : '') + '</div>';
-  });
-
-  const canManageEvents = isPrivileged();
-  dayEvents.forEach(e => {
-    html += '<div class="cal-day-item" style="border-left-color:#fbd38d; position:relative; padding-right:2.5rem;"><div class="cal-item-title">📌 ' + esc(e.name) + '</div><div class="cal-item-meta"><span>Event' + (e.completed ? ' • ✅ Completed' : '') + '</span></div>' + (canManageEvents ? '<button class="cal-event-del-btn" data-cal-evt-del="' + esc(e.id) + '" type="button" title="Delete event">✕</button>' : '') + '</div>';
-  });
-
-  body.innerHTML = html;
-  body.querySelectorAll('[data-cal-evt-del]').forEach(btn => {
-    btn.addEventListener('click', async (ev) => { ev.stopPropagation(); await deleteEvent(btn.dataset.calEvtDel); openCalendarDayModal(dateStr); });
-  });
-  document.getElementById('calendarDayModal').classList.add('active');
+  dayProjects.forEach(p => { html += '<div class="cal-day-item"><div class="cal-item-title">📋 ' + esc(p.title) + '</div><div class="cal-item-meta"><span>📁 Project</span><span>Status: <b>' + esc(p.status || 'ACTIVE') + '</b></span><span>Priority: <b>' + esc(p.priority || 'MEDIUM') + '</b></span></div>' + (p.reporter ? '<div class="cal-item-meta"><span>👤 Assigned to <b>' + esc(p.reporter) + '</b></span></div>' : '') + (p.notes ? '<div class="cal-item-notes">' + esc(p.notes) + '</div>' : '') + '</div>'; });
+  dayTasks.forEach(t => { html += '<div class="cal-day-item" style="border-left-color:#8b5cf6;"><div class="cal-item-title">🔔 ' + esc(t.title) + '</div><div class="cal-item-meta"><span>👤 Task</span><span>Assignee: <b>' + esc(t.assignee || '—') + '</b></span><span>Status: <b>' + esc(t.status || 'PENDING') + '</b></span></div>' + (t.description ? '<div class="cal-item-notes">' + esc(t.description) + '</div>' : '') + '</div>'; });
+  const canManageEvents = isPrivileged(); dayEvents.forEach(e => { html += '<div class="cal-day-item" style="border-left-color:#fbd38d; position:relative; padding-right:2.5rem;"><div class="cal-item-title">📌 ' + esc(e.name) + '</div><div class="cal-item-meta"><span>Event' + (e.completed ? ' • ✅ Completed' : '') + '</span></div>' + (canManageEvents ? '<button class="cal-event-del-btn" data-cal-evt-del="' + esc(e.id) + '" type="button" title="Delete event">✕</button>' : '') + '</div>'; });
+  body.innerHTML = html; body.querySelectorAll('[data-cal-evt-del]').forEach(btn => { btn.addEventListener('click', async (ev) => { ev.stopPropagation(); await deleteEvent(btn.dataset.calEvtDel); openCalendarDayModal(dateStr); }); }); document.getElementById('calendarDayModal').classList.add('active');
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
-   SECTION 17: ATTENDANCE
-   ═══════════════════════════════════════════════════════════════════════ */
-
-const CHECKIN_COOLDOWN_MS      = 15 * 60 * 1000;
-const SPOT_CHECK_MIN_MS        = 20 * 60 * 1000;
-const SPOT_CHECK_MAX_MS        = 40 * 60 * 1000;
-const SPOT_CHECK_RESPONSE_MS   = 90 * 1000;
-const SPOT_CHECK_STATE_KEY     = 'jcompass_spot_state_v1';
-
-let attendanceTickerId = null;
-let spotCheckTickerId  = null;
-let spotCheckOverlayEl = null;
-let spotCheckCountdownInterval = null;
-let _clockTimer = null;
-
+const CHECKIN_COOLDOWN_MS = 15 * 60 * 1000, SPOT_CHECK_MIN_MS = 20 * 60 * 1000, SPOT_CHECK_MAX_MS = 40 * 60 * 1000, SPOT_CHECK_RESPONSE_MS = 90 * 1000, SPOT_CHECK_STATE_KEY = 'jcompass_spot_state_v1';
+let attendanceTickerId = null, spotCheckTickerId = null, spotCheckOverlayEl = null, spotCheckCountdownInterval = null, _clockTimer = null;
 const getTodayStr = () => Utils.todayLocalISO();
 
-function formatDuration(ms) {
-  if (!ms || ms < 0) ms = 0;
-  const totalSec = Math.floor(ms / 1000);
-  const h = Math.floor(totalSec / 3600), m = Math.floor((totalSec % 3600) / 60), s = totalSec % 60;
-  if (h > 0) return h + 'h ' + m + 'm ' + s + 's';
-  if (m > 0) return m + 'm ' + s + 's';
-  return s + 's';
-}
-
-function distanceMeters(lat1, lon1, lat2, lon2) {
-  const R = 6371000, toRad = d => (d * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1), dLon = toRad(lon2 - lon1);
-  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(a));
-}
-
+function formatDuration(ms) { if (!ms || ms < 0) ms = 0; const totalSec = Math.floor(ms / 1000), h = Math.floor(totalSec / 3600), m = Math.floor((totalSec % 3600) / 60), s = totalSec % 60; if (h > 0) return h + 'h ' + m + 'm ' + s + 's'; if (m > 0) return m + 'm ' + s + 's'; return s + 's'; }
+function distanceMeters(lat1, lon1, lat2, lon2) { const R = 6371000, toRad = d => (d * Math.PI) / 180, dLat = toRad(lat2 - lat1), dLon = toRad(lon2 - lon1), a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(a)); }
 function isCheckInRow(log) { return (log.check_type || 'CHECK_IN') === 'CHECK_IN'; }
 function isSpotCheckRow(log) { return log.check_type === 'SPOT_CHECK'; }
-
-function hasAnyCheckInToday() {
-  if (!currentUser) return false;
-  const today = getTodayStr();
-  return attendanceLogs.some(log => log.reporter === currentUser.name && log.date === today && isCheckInRow(log));
-}
-
-function getActiveAttendanceSession() {
-  if (!currentUser) return null;
-  const today = getTodayStr();
-  const todays = attendanceLogs.filter(l => l.reporter === currentUser.name && l.date === today && isCheckInRow(l)).sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
-  return todays.find(l => !l.check_out_time) || null;
-}
-
-function getLastCheckInForToday() {
-  if (!currentUser) return null;
-  const today = getTodayStr();
-  const todays = attendanceLogs.filter(l => l.reporter === currentUser.name && l.date === today && isCheckInRow(l)).sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0));
-  return todays[0] || null;
-}
-
-function getCheckInCooldownRemaining() {
-  if (!currentUser) return 0;
-  if (getActiveAttendanceSession()) return 0;
-  const last = getLastCheckInForToday();
-  if (!last || !last.timestamp) return 0;
-  const elapsed = Date.now() - new Date(last.timestamp).getTime();
-  return Math.max(0, CHECKIN_COOLDOWN_MS - elapsed);
-}
-
-function getSpotChecksForSession(sessionId) {
-  if (sessionId == null) return [];
-  const key = String(sessionId);
-  return attendanceLogs.filter(l => isSpotCheckRow(l) && String(l.session_ref) === key).sort((a, b) => new Date(a.timestamp || 0) - new Date(b.timestamp || 0));
-}
-
-function getSessionDeployment(session) {
-  if (!session || !session.task_ref_id) return null;
-  return deployments.find(d => String(d.id) === String(session.task_ref_id)) || null;
-}
-
+function hasAnyCheckInToday() { if (!currentUser) return false; const today = getTodayStr(); return attendanceLogs.some(log => log.reporter === currentUser.name && log.date === today && isCheckInRow(log)); }
+function getActiveAttendanceSession() { if (!currentUser) return null; const today = getTodayStr(); const todays = attendanceLogs.filter(l => l.reporter === currentUser.name && l.date === today && isCheckInRow(l)).sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0)); return todays.find(l => !l.check_out_time) || null; }
+function getLastCheckInForToday() { if (!currentUser) return null; const today = getTodayStr(); const todays = attendanceLogs.filter(l => l.reporter === currentUser.name && l.date === today && isCheckInRow(l)).sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0)); return todays[0] || null; }
+function getCheckInCooldownRemaining() { if (!currentUser) return 0; if (getActiveAttendanceSession()) return 0; const last = getLastCheckInForToday(); if (!last || !last.timestamp) return 0; const elapsed = Date.now() - new Date(last.timestamp).getTime(); return Math.max(0, CHECKIN_COOLDOWN_MS - elapsed); }
+function getSpotChecksForSession(sessionId) { if (sessionId == null) return []; const key = String(sessionId); return attendanceLogs.filter(l => isSpotCheckRow(l) && String(l.session_ref) === key).sort((a, b) => new Date(a.timestamp || 0) - new Date(b.timestamp || 0)); }
+function getSessionDeployment(session) { if (!session || !session.task_ref_id) return null; return deployments.find(d => String(d.id) === String(session.task_ref_id)) || null; }
 function getVenueForSession(session) { const dep = getSessionDeployment(session); return dep ? getVenueForDeployment(dep) : null; }
-
-function getVenueForDeployment(d) {
-  if (!d) return null;
-  const lat = parseFloat(d.venue_lat ?? d.venueLat), lon = parseFloat(d.venue_lon ?? d.venueLon);
-  if (!isFinite(lat) || !isFinite(lon)) return null;
-  const radius = parseInt(d.venue_radius ?? d.venueRadius, 10) || 150;
-  return { lat, lon, radius, name: d.venue_name || d.venueName || d.title };
-}
-
-function geofenceCheck(venue, lat, lon) {
-  if (!venue) return { ok: true };
-  const dist = distanceMeters(venue.lat, venue.lon, lat, lon);
-  if (dist <= venue.radius) return { ok: true, dist };
-  return { ok: false, dist };
-}
-
+function getVenueForDeployment(d) { if (!d) return null; const lat = parseFloat(d.venue_lat ?? d.venueLat), lon = parseFloat(d.venue_lon ?? d.venueLon); if (!isFinite(lat) || !isFinite(lon)) return null; const radius = parseInt(d.venue_radius ?? d.venueRadius, 10) || 150; return { lat, lon, radius, name: d.venue_name || d.venueName || d.title }; }
+function geofenceCheck(venue, lat, lon) { if (!venue) return { ok: true }; const dist = distanceMeters(venue.lat, venue.lon, lat, lon); if (dist <= venue.radius) return { ok: true, dist }; return { ok: false, dist }; }
 function loadSpotState() { try { const raw = localStorage.getItem(SPOT_CHECK_STATE_KEY); const s = raw ? JSON.parse(raw) : null; if (!s || typeof s !== 'object') throw 0; return s; } catch { return null; } }
 function saveSpotState(s) { try { if (s == null) localStorage.removeItem(SPOT_CHECK_STATE_KEY); else localStorage.setItem(SPOT_CHECK_STATE_KEY, JSON.stringify(s)); } catch {} }
-
-function ensureSpotScheduleForSession(session) {
-  if (!session) { saveSpotState(null); return null; }
-  let s = loadSpotState();
-  if (!s || String(s.sessionId) !== String(session.id)) {
-    const nextDelay = SPOT_CHECK_MIN_MS + Math.floor(Math.random() * (SPOT_CHECK_MAX_MS - SPOT_CHECK_MIN_MS));
-    s = { sessionId: String(session.id), startedAt: Date.now(), nextAt: Date.now() + nextDelay, lastAt: Date.now() };
-    saveSpotState(s);
-  }
-  return s;
-}
+function ensureSpotScheduleForSession(session) { if (!session) { saveSpotState(null); return null; } let s = loadSpotState(); if (!s || String(s.sessionId) !== String(session.id)) { const nextDelay = SPOT_CHECK_MIN_MS + Math.floor(Math.random() * (SPOT_CHECK_MAX_MS - SPOT_CHECK_MIN_MS)); s = { sessionId: String(session.id), startedAt: Date.now(), nextAt: Date.now() + nextDelay, lastAt: Date.now() }; saveSpotState(s); } return s; }
 
 function ensureSpotCheckOverlay() {
-  if (spotCheckOverlayEl && document.body.contains(spotCheckOverlayEl)) return spotCheckOverlayEl;
-  const el = document.createElement('div'); el.className = 'spot-check-overlay'; el.id = 'spotCheckOverlay'; el.style.display = 'none';
-  el.innerHTML = '<div class="spot-check-box"><div class="spot-check-icon">📍</div><h2>Still at the venue?</h2><p>Tap below to confirm your location. This keeps your session verified.</p><div class="spot-check-timer" id="spotCheckTimer">90</div><button class="btn btn-primary" id="spotCheckConfirmBtn" type="button">✓ I\'m here</button></div>';
-  document.body.appendChild(el);
-  el.querySelector('#spotCheckConfirmBtn').addEventListener('click', handleSpotCheckConfirm);
-  spotCheckOverlayEl = el; return el;
+  if (spotCheckOverlayEl && document.body.contains(spotCheckOverlayEl)) return spotCheckOverlayEl; const el = document.createElement('div'); el.className = 'spot-check-overlay'; el.id = 'spotCheckOverlay'; el.style.display = 'none'; el.innerHTML = '<div class="spot-check-box"><div class="spot-check-icon">📍</div><h2>Still at the venue?</h2><p>Tap below to confirm your location. This keeps your session verified.</p><div class="spot-check-timer" id="spotCheckTimer">90</div><button class="btn btn-primary" id="spotCheckConfirmBtn" type="button">✓ I\'m here</button></div>'; document.body.appendChild(el); el.querySelector('#spotCheckConfirmBtn').addEventListener('click', handleSpotCheckConfirm); spotCheckOverlayEl = el; return el;
 }
 
 function showSpotCheckPrompt() {
-  const session = getActiveAttendanceSession();
-  if (!session) return false;
-  const el = ensureSpotCheckOverlay(); el.style.display = 'flex';
-  let remaining = Math.ceil(SPOT_CHECK_RESPONSE_MS / 1000);
-  const timerEl = el.querySelector('#spotCheckTimer'); timerEl.textContent = remaining; timerEl.classList.remove('danger');
-  clearInterval(spotCheckCountdownInterval);
-  spotCheckCountdownInterval = setInterval(() => {
-    remaining--;
-    if (remaining <= 30) timerEl.classList.add('danger');
-    timerEl.textContent = remaining > 0 ? remaining : 0;
-    if (remaining <= 0) {
-      clearInterval(spotCheckCountdownInterval); spotCheckCountdownInterval = null;
-      if (document.visibilityState === 'visible') recordSpotCheck(session, null, 'MISSED');
-      hideSpotCheckPrompt(); scheduleNextSpotCheck(session, true);
-    }
-  }, 1000);
-  if (navigator.vibrate) { try { navigator.vibrate([200, 100, 200]); } catch {} }
-  return true;
+  const session = getActiveAttendanceSession(); if (!session) return false; const el = ensureSpotCheckOverlay(); el.style.display = 'flex'; let remaining = Math.ceil(SPOT_CHECK_RESPONSE_MS / 1000); const timerEl = el.querySelector('#spotCheckTimer'); timerEl.textContent = remaining; timerEl.classList.remove('danger'); clearInterval(spotCheckCountdownInterval);
+  spotCheckCountdownInterval = setInterval(() => { remaining--; if (remaining <= 30) timerEl.classList.add('danger'); timerEl.textContent = remaining > 0 ? remaining : 0; if (remaining <= 0) { clearInterval(spotCheckCountdownInterval); spotCheckCountdownInterval = null; if (document.visibilityState === 'visible') recordSpotCheck(session, null, 'MISSED'); hideSpotCheckPrompt(); scheduleNextSpotCheck(session, true); } }, 1000);
+  if (navigator.vibrate) { try { navigator.vibrate([200, 100, 200]); } catch {} } return true;
 }
-
 function hideSpotCheckPrompt() { if (spotCheckOverlayEl) spotCheckOverlayEl.style.display = 'none'; clearInterval(spotCheckCountdownInterval); spotCheckCountdownInterval = null; }
 
 async function handleSpotCheckConfirm() {
-  const session = getActiveAttendanceSession();
-  if (!session) { hideSpotCheckPrompt(); return; }
-  if (!navigator.geolocation) { triggerNotificationToast('Geolocation not supported.'); return; }
-  const btn = spotCheckOverlayEl?.querySelector('#spotCheckConfirmBtn'); if (btn) { btn.disabled = true; btn.textContent = '⏳ Locating…'; }
-
+  const session = getActiveAttendanceSession(); if (!session) { hideSpotCheckPrompt(); return; } if (!navigator.geolocation) { triggerNotificationToast('Geolocation not supported.'); return; } const btn = spotCheckOverlayEl?.querySelector('#spotCheckConfirmBtn'); if (btn) { btn.disabled = true; btn.textContent = '⏳ Locating…'; }
   navigator.geolocation.getCurrentPosition(async (pos) => {
-    const lat = pos.coords.latitude, lon = pos.coords.longitude, accuracy = Math.round(pos.coords.accuracy);
-    const label = await reverseGeocodeLabel(lat, lon);
-    const venue = getVenueForSession(session), fence = geofenceCheck(venue, lat, lon);
-    const note = fence.ok ? '' : 'OUTSIDE_VENUE';
-    await recordSpotCheck(session, { lat: lat.toFixed(6), lon: lon.toFixed(6), accuracy, location: label, note });
-    hideSpotCheckPrompt(); if (btn) { btn.disabled = false; btn.textContent = '✓ I\'m here'; }
-    if (fence.ok) triggerNotificationToast('✓ Location verified.');
-    else triggerNotificationToast('⚠ Recorded — you appear ' + Math.round(fence.dist) + ' m from the venue.');
-    scheduleNextSpotCheck(session, true);
-  }, () => {
-    if (btn) { btn.disabled = false; btn.textContent = '✓ I\'m here'; }
-    triggerNotificationToast('Location access denied. Spot-check marked missed.');
-    recordSpotCheck(session, null, 'MISSED').then(() => { hideSpotCheckPrompt(); scheduleNextSpotCheck(session, true); });
-  }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 });
+    const lat = pos.coords.latitude, lon = pos.coords.longitude, accuracy = Math.round(pos.coords.accuracy); const label = await reverseGeocodeLabel(lat, lon); const venue = getVenueForSession(session), fence = geofenceCheck(venue, lat, lon); const note = fence.ok ? '' : 'OUTSIDE_VENUE';
+    await recordSpotCheck(session, { lat: lat.toFixed(6), lon: lon.toFixed(6), accuracy, location: label, note }); hideSpotCheckPrompt(); if (btn) { btn.disabled = false; btn.textContent = '✓ I\'m here'; }
+    if (fence.ok) triggerNotificationToast('✓ Location verified.'); else triggerNotificationToast('⚠ Recorded — you appear ' + Math.round(fence.dist) + ' m from the venue.'); scheduleNextSpotCheck(session, true);
+  }, () => { if (btn) { btn.disabled = false; btn.textContent = '✓ I\'m here'; } triggerNotificationToast('Location access denied. Spot-check marked missed.'); recordSpotCheck(session, null, 'MISSED').then(() => { hideSpotCheckPrompt(); scheduleNextSpotCheck(session, true); }); }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 });
 }
 
 async function recordSpotCheck(session, geo, forceNote) {
-  if (!currentUser || !session) return null;
-  const now = new Date();
-  const entry = {
-    id: 'pending-' + now.getTime(), reporter: currentUser.name, role: currentUser.role, date: getTodayStr(), time: Utils.fmtTime(now),
-    lat: geo ? geo.lat : '', lon: geo ? geo.lon : '', accuracy: geo ? geo.accuracy : '', location: geo ? geo.location : 'Location unavailable',
-    note: forceNote || (geo && geo.note) || '', timestamp: now.toISOString(), check_out_time: '', check_out_lat: '', check_out_lon: '', check_out_timestamp: '',
-    task_ref: session.task_ref || '', task_ref_id: session.task_ref_id || '', check_type: 'SPOT_CHECK', session_ref: String(session.id)
-  };
-  if (supabaseClient) {
-    try {
-      const { data, error } = await supabaseClient.from('attendance').insert({
-        reporter: entry.reporter, role: entry.role, date: entry.date, time: entry.time,
-        lat: entry.lat ? parseFloat(entry.lat) : null, lon: entry.lon ? parseFloat(entry.lon) : null,
-        accuracy: entry.accuracy || null, location: entry.location, note: entry.note, timestamp_iso: entry.timestamp,
-        task_ref: entry.task_ref, task_ref_id: entry.task_ref_id, check_type: 'SPOT_CHECK', session_ref: entry.session_ref
-      }).select().single();
-      if (error) throw error;
-      if (data && data.id) entry.id = 'remote-' + data.id;
-    } catch (err) { console.warn('Spot-check write failed:', err); }
-  }
+  if (!currentUser || !session) return null; const now = new Date(); const entry = { id: 'pending-' + now.getTime(), reporter: currentUser.name, role: currentUser.role, date: getTodayStr(), time: Utils.fmtTime(now), lat: geo ? geo.lat : '', lon: geo ? geo.lon : '', accuracy: geo ? geo.accuracy : '', location: geo ? geo.location : 'Location unavailable', note: forceNote || (geo && geo.note) || '', timestamp: now.toISOString(), check_out_time: '', check_out_lat: '', check_out_lon: '', check_out_timestamp: '', task_ref: session.task_ref || '', task_ref_id: session.task_ref_id || '', check_type: 'SPOT_CHECK', session_ref: String(session.id) };
+  if (supabaseClient) { try { const { data, error } = await supabaseClient.from('attendance').insert({ reporter: entry.reporter, role: entry.role, date: entry.date, time: entry.time, lat: entry.lat ? parseFloat(entry.lat) : null, lon: entry.lon ? parseFloat(entry.lon) : null, accuracy: entry.accuracy || null, location: entry.location, note: entry.note, timestamp_iso: entry.timestamp, task_ref: entry.task_ref, task_ref_id: entry.task_ref_id, check_type: 'SPOT_CHECK', session_ref: entry.session_ref }).select().single(); if (error) throw error; if (data && data.id) entry.id = 'remote-' + data.id; } catch (err) { console.warn('Spot-check write failed:', err); } }
   attendanceLogs.push(entry); flushCachedCollections(); renderAttendanceTable(false); return entry;
 }
 
-function scheduleNextSpotCheck(session, fromNow) {
-  if (!session) { saveSpotState(null); return; }
-  const delay = SPOT_CHECK_MIN_MS + Math.floor(Math.random() * (SPOT_CHECK_MAX_MS - SPOT_CHECK_MIN_MS));
-  const state = { sessionId: String(session.id), startedAt: (loadSpotState()?.startedAt) || Date.now(), lastAt: Date.now(), nextAt: Date.now() + (fromNow ? delay : 0) };
-  saveSpotState(state);
-}
-
-function startSpotCheckScheduler() {
-  if (spotCheckTickerId) return;
-  spotCheckTickerId = setInterval(() => {
-    const session = getActiveAttendanceSession();
-    if (!session) { saveSpotState(null); return; }
-    if (spotCheckOverlayEl && spotCheckOverlayEl.style.display === 'flex') return;
-    if (document.visibilityState !== 'visible') return;
-    const s = ensureSpotScheduleForSession(session);
-    if (!s) return;
-    if (Date.now() >= s.nextAt) {
-      const shown = showSpotCheckPrompt();
-      if (!shown) scheduleNextSpotCheck(session, true);
-    }
-  }, 30 * 1000);
-}
-
+function scheduleNextSpotCheck(session, fromNow) { if (!session) { saveSpotState(null); return; } const delay = SPOT_CHECK_MIN_MS + Math.floor(Math.random() * (SPOT_CHECK_MAX_MS - SPOT_CHECK_MIN_MS)); const state = { sessionId: String(session.id), startedAt: (loadSpotState()?.startedAt) || Date.now(), lastAt: Date.now(), nextAt: Date.now() + (fromNow ? delay : 0) }; saveSpotState(state); }
+function startSpotCheckScheduler() { if (spotCheckTickerId) return; spotCheckTickerId = setInterval(() => { const session = getActiveAttendanceSession(); if (!session) { saveSpotState(null); return; } if (spotCheckOverlayEl && spotCheckOverlayEl.style.display === 'flex') return; if (document.visibilityState !== 'visible') return; const s = ensureSpotScheduleForSession(session); if (!s) return; if (Date.now() >= s.nextAt) { const shown = showSpotCheckPrompt(); if (!shown) scheduleNextSpotCheck(session, true); } }, 30 * 1000); }
 function stopSpotCheckScheduler() { if (spotCheckTickerId) { clearInterval(spotCheckTickerId); spotCheckTickerId = null; } hideSpotCheckPrompt(); saveSpotState(null); }
 function stopAttendanceTicker() { if (attendanceTickerId) { clearInterval(attendanceTickerId); attendanceTickerId = null; } }
 
 function populateAttendanceTaskRefs() {
-  const select = document.getElementById('attendanceTaskRef');
-  if (!select || !currentUser) return;
-  const myDeployments = deployments.filter(d => !d.archived && (d.reporter || '').split(',').map(s => s.trim()).includes(currentUser.name));
-  select.innerHTML = '<option value="">— Not linked —</option>';
-  myDeployments.forEach(d => {
-    const opt = document.createElement('option'); opt.value = d.id + '|' + d.title;
-    opt.textContent = (!!getVenueForDeployment(d) ? '📍 ' : '📡 ') + d.title + (d.location ? ' — ' + d.location : '');
-    select.appendChild(opt);
-  });
+  const select = document.getElementById('attendanceTaskRef'); if (!select || !currentUser) return; const myDeployments = deployments.filter(d => !d.archived && (d.reporter || '').split(',').map(s => s.trim()).includes(currentUser.name)); select.innerHTML = '<option value="">— Not linked —</option>';
+  myDeployments.forEach(d => { const opt = document.createElement('option'); opt.value = d.id + '|' + d.title; opt.textContent = (!!getVenueForDeployment(d) ? '📍 ' : '📡 ') + d.title + (d.location ? ' — ' + d.location : ''); select.appendChild(opt); });
   if (myDeployments.length === 0) { const opt = document.createElement('option'); opt.value = ''; opt.disabled = true; opt.textContent = 'No active deployments'; select.appendChild(opt); }
 }
 
 function updateAttendanceButtons() {
-  const btnIn = document.getElementById('checkInBtn');
-  const btnOut = document.getElementById('checkOutBtn');
-  const statusEl = document.getElementById('attendanceTodayStatus');
-  if (!btnIn || !btnOut || !statusEl) return;
-
-  stopAttendanceTicker(); btnIn.classList.remove('cooldown-active', 'checked-in-active');
-  const activeSession = getActiveAttendanceSession();
-
+  const btnIn = document.getElementById('checkInBtn'), btnOut = document.getElementById('checkOutBtn'), statusEl = document.getElementById('attendanceTodayStatus'); if (!btnIn || !btnOut || !statusEl) return;
+  stopAttendanceTicker(); btnIn.classList.remove('cooldown-active', 'checked-in-active'); const activeSession = getActiveAttendanceSession();
   if (activeSession) {
-    btnIn.disabled = true; btnIn.textContent = '✓ Checked In'; btnIn.style.background = 'var(--success)'; btnIn.classList.add('checked-in-active');
-    btnOut.disabled = false; btnOut.style.background = '';
-    const venue = getVenueForSession(activeSession);
-
-    const paintDuration = () => {
-      const live = getActiveAttendanceSession();
-      if (!live) { stopAttendanceTicker(); updateAttendanceButtons(); return; }
-      const since = live.timestamp ? new Date(live.timestamp).getTime() : Date.now();
-      const dur = formatDuration(Date.now() - since);
-      const spotCount = getSpotChecksForSession(live.id);
-      const confirmed = spotCount.filter(s => s.note !== 'MISSED' && s.note !== 'OUTSIDE_VENUE').length;
-      const missed    = spotCount.filter(s => s.note === 'MISSED').length;
-      const outside   = spotCount.filter(s => s.note === 'OUTSIDE_VENUE').length;
-      let spotLine = spotCount.length === 0 ? '<br>Spot-checks: <b>none yet</b> — random verification is active.' : '<br>Spot-checks: <b>' + confirmed + ' verified</b>' + (missed ? ' · <span style="color:#fc8181;">' + missed + ' missed</span>' : '') + (outside ? ' · <span style="color:#fbd38d;">' + outside + ' outside venue</span>' : '');
-      const venueLine = venue ? '<br>📍 Venue: <b>' + esc(venue.name) + '</b> (' + venue.radius + ' m radius)' : '';
-      statusEl.innerHTML = '✓ Checked in at <b>' + esc(live.time) + '</b>' + (live.location ? ' · ' + esc(live.location) : '') + ' · Duration: <b>' + dur + '</b>' + venueLine + spotLine;
-    };
-    paintDuration(); attendanceTickerId = setInterval(paintDuration, 1000);
-    if (!spotCheckTickerId) startSpotCheckScheduler();
-    return;
+    btnIn.disabled = true; btnIn.textContent = '✓ Checked In'; btnIn.style.background = 'var(--success)'; btnIn.classList.add('checked-in-active'); btnOut.disabled = false; btnOut.style.background = ''; const venue = getVenueForSession(activeSession);
+    const paintDuration = () => { const live = getActiveAttendanceSession(); if (!live) { stopAttendanceTicker(); updateAttendanceButtons(); return; } const since = live.timestamp ? new Date(live.timestamp).getTime() : Date.now(); const dur = formatDuration(Date.now() - since); const spotCount = getSpotChecksForSession(live.id); const confirmed = spotCount.filter(s => s.note !== 'MISSED' && s.note !== 'OUTSIDE_VENUE').length; const missed = spotCount.filter(s => s.note === 'MISSED').length; const outside = spotCount.filter(s => s.note === 'OUTSIDE_VENUE').length; let spotLine = spotCount.length === 0 ? '<br>Spot-checks: <b>none yet</b> — random verification is active.' : '<br>Spot-checks: <b>' + confirmed + ' verified</b>' + (missed ? ' · <span style="color:#fc8181;">' + missed + ' missed</span>' : '') + (outside ? ' · <span style="color:#fbd38d;">' + outside + ' outside venue</span>' : ''); const venueLine = venue ? '<br>📍 Venue: <b>' + esc(venue.name) + '</b> (' + venue.radius + ' m radius)' : ''; statusEl.innerHTML = '✓ Checked in at <b>' + esc(live.time) + '</b>' + (live.location ? ' · ' + esc(live.location) : '') + ' · Duration: <b>' + dur + '</b>' + venueLine + spotLine; };
+    paintDuration(); attendanceTickerId = setInterval(paintDuration, 1000); if (!spotCheckTickerId) startSpotCheckScheduler(); return;
   }
-
   const cooldown = getCheckInCooldownRemaining();
   if (cooldown > 0) {
     btnIn.disabled = true; btnOut.disabled = true; btnOut.style.background = ''; btnIn.style.background = ''; btnIn.classList.add('cooldown-active');
-    const tickCooldown = () => {
-      const remaining = getCheckInCooldownRemaining();
-      if (!remaining || remaining <= 0) { stopAttendanceTicker(); updateAttendanceButtons(); return; }
-      const sec = Math.ceil(remaining / 1000), m = Math.floor(sec / 60), s = String(sec % 60).padStart(2, '0');
-      btnIn.textContent = '⏳ ' + m + ':' + s; statusEl.innerHTML = '✓ You already checked in today. Next check-in available in <b>' + m + ':' + s + '</b>.';
-    };
+    const tickCooldown = () => { const remaining = getCheckInCooldownRemaining(); if (!remaining || remaining <= 0) { stopAttendanceTicker(); updateAttendanceButtons(); return; } const sec = Math.ceil(remaining / 1000), m = Math.floor(sec / 60), s = String(sec % 60).padStart(2, '0'); btnIn.textContent = '⏳ ' + m + ':' + s; statusEl.innerHTML = '✓ You already checked in today. Next check-in available in <b>' + m + ':' + s + '</b>.'; };
     tickCooldown(); attendanceTickerId = setInterval(tickCooldown, 1000); return;
   }
-
-  btnIn.disabled = false; btnIn.textContent = '📍 Check In'; btnIn.style.background = '';
-  btnOut.disabled = true; btnOut.style.background = '';
-  statusEl.innerHTML = hasAnyCheckInToday() ? '✓ You have already checked in today. You can check in again now.' : 'You have not checked in today.';
+  btnIn.disabled = false; btnIn.textContent = '📍 Check In'; btnIn.style.background = ''; btnOut.disabled = true; btnOut.style.background = ''; statusEl.innerHTML = hasAnyCheckInToday() ? '✓ You have already checked in today. You can check in again now.' : 'You have not checked in today.';
 }
 
 function removeLoadMoreBtn(tbody) { tbody.querySelectorAll('.attendance-load-more-row').forEach(el => el.remove()); }
 
 function renderAttendanceTable(resetPage = false) {
-  const tbody = document.getElementById('attendanceTableBody');
-  const emptyRow = document.getElementById('attendanceEmptyRow');
-  if (!tbody) return;
-  if (resetPage) attendancePage = 0;
-
-  Array.from(tbody.querySelectorAll('tr:not(#attendanceEmptyRow)')).forEach(r => r.remove());
-  const q = attendanceSearchQuery.toLowerCase();
-  const visible = attendanceLogs.filter(log => !isSpotCheckRow(log));
-  const filtered = visible.filter(log => (log.reporter || '').toLowerCase().includes(q) || (log.date || '').includes(attendanceSearchQuery) || (log.location && log.location.toLowerCase().includes(q)) || (log.task_ref && log.task_ref.toLowerCase().includes(q)));
-
-  if (filtered.length === 0) { if (emptyRow) emptyRow.style.display = ''; removeLoadMoreBtn(tbody); return; }
-  if (emptyRow) emptyRow.style.display = 'none';
-
-  const sorted = [...filtered].sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
-  const endIdx = Math.min(sorted.length, (attendancePage + 1) * ATTENDANCE_PAGE_SIZE);
-  const subset = sorted.slice(0, endIdx);
-  const groups = new Map();
+  const tbody = document.getElementById('attendanceTableBody'), emptyRow = document.getElementById('attendanceEmptyRow'); if (!tbody) return; if (resetPage) attendancePage = 0;
+  Array.from(tbody.querySelectorAll('tr:not(#attendanceEmptyRow)')).forEach(r => r.remove()); const q = attendanceSearchQuery.toLowerCase(); const visible = attendanceLogs.filter(log => !isSpotCheckRow(log)); const filtered = visible.filter(log => (log.reporter || '').toLowerCase().includes(q) || (log.date || '').includes(attendanceSearchQuery) || (log.location && log.location.toLowerCase().includes(q)) || (log.task_ref && log.task_ref.toLowerCase().includes(q)));
+  if (filtered.length === 0) { if (emptyRow) emptyRow.style.display = ''; removeLoadMoreBtn(tbody); return; } if (emptyRow) emptyRow.style.display = 'none';
+  const sorted = [...filtered].sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || '')); const endIdx = Math.min(sorted.length, (attendancePage + 1) * ATTENDANCE_PAGE_SIZE); const subset = sorted.slice(0, endIdx); const groups = new Map();
   subset.forEach(log => { const key = log.date || 'unknown'; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(log); });
-
-  const sortedDates = Array.from(groups.keys()).sort((a, b) => a === 'unknown' ? 1 : b === 'unknown' ? -1 : b.localeCompare(a));
-  const todayIso = Utils.todayLocalISO();
-  const y = new Date(); y.setDate(y.getDate() - 1);
-  const yesterdayIso = `${y.getFullYear()}-${String(y.getMonth()+1).padStart(2,'0')}-${String(y.getDate()).padStart(2,'0')}`;
-
+  const sortedDates = Array.from(groups.keys()).sort((a, b) => a === 'unknown' ? 1 : b === 'unknown' ? -1 : b.localeCompare(a)); const todayIso = Utils.todayLocalISO(); const y = new Date(); y.setDate(y.getDate() - 1); const yesterdayIso = `${y.getFullYear()}-${String(y.getMonth()+1).padStart(2,'0')}-${String(y.getDate()).padStart(2,'0')}`;
   let globalIdx = 0;
   sortedDates.forEach(dateKey => {
-    const rows = groups.get(dateKey);
-    const separator = document.createElement('tr'); separator.className = 'attendance-day-separator';
-    let dayLabel;
-    if (dateKey === todayIso) dayLabel = '📅 Today';
-    else if (dateKey === yesterdayIso) dayLabel = '📅 Yesterday';
-    else if (dateKey === 'unknown') dayLabel = '📅 Unknown date';
-    else { const d = Utils.localDate(dateKey); dayLabel = '📅 ' + d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }); }
+    const rows = groups.get(dateKey); const separator = document.createElement('tr'); separator.className = 'attendance-day-separator'; let dayLabel; if (dateKey === todayIso) dayLabel = '📅 Today'; else if (dateKey === yesterdayIso) dayLabel = '📅 Yesterday'; else if (dateKey === 'unknown') dayLabel = '📅 Unknown date'; else { const d = Utils.localDate(dateKey); dayLabel = '📅 ' + d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }); }
     const stillOpen = rows.filter(r => !r.check_out_time).length, openTag = stillOpen > 0 ? ' · <span style="color:#9ae6b4;">' + stillOpen + ' open</span>' : '';
-    separator.innerHTML = '<td colspan="13" class="attendance-day-separator-cell"><span class="attendance-day-label">' + esc(dayLabel) + '</span><span class="attendance-day-count">' + rows.length + ' record' + (rows.length === 1 ? '' : 's') + openTag + '</span></td>';
-    tbody.appendChild(separator);
-
+    separator.innerHTML = '<td colspan="13" class="attendance-day-separator-cell"><span class="attendance-day-label">' + esc(dayLabel) + '</span><span class="attendance-day-count">' + rows.length + ' record' + (rows.length === 1 ? '' : 's') + openTag + '</span></td>'; tbody.appendChild(separator);
     rows.forEach(log => {
-      globalIdx++;
-      let durationCell = '—';
-      if (log.timestamp && log.check_out_timestamp) durationCell = formatDuration(new Date(log.check_out_timestamp) - new Date(log.timestamp));
-      else if (log.timestamp) durationCell = '<span style="color:#9ae6b4;font-weight:600;">' + formatDuration(Date.now() - new Date(log.timestamp).getTime()) + '</span> <span style="font-size:0.68rem;color:var(--text-muted);">live</span>';
-
-      const checks = getSpotChecksForSession(log.id);
-      let checksCell = '<span style="color:var(--text-muted);font-size:0.78rem;">—</span>';
-      if (checks.length > 0) {
-        const okCount = checks.filter(s => s.note !== 'MISSED' && s.note !== 'OUTSIDE_VENUE').length, missCount = checks.filter(s => s.note === 'MISSED').length, outCount = checks.filter(s => s.note === 'OUTSIDE_VENUE').length;
-        checksCell = '<button class="spot-summary-btn" data-spot-open="' + esc(log.id) + '" type="button"><span class="ok">' + okCount + ' ✓</span>' + (missCount ? '<span class="missed">· ' + missCount + ' missed</span>' : '') + (outCount ? '<span style="color:#fbd38d;">· ' + outCount + ' out</span>' : '') + '</button>';
-      } else if (!log.check_out_time) { checksCell = '<span style="color:var(--text-muted);font-size:0.72rem;">tracking…</span>'; }
-
+      globalIdx++; let durationCell = '—'; if (log.timestamp && log.check_out_timestamp) durationCell = formatDuration(new Date(log.check_out_timestamp) - new Date(log.timestamp)); else if (log.timestamp) durationCell = '<span style="color:#9ae6b4;font-weight:600;">' + formatDuration(Date.now() - new Date(log.timestamp).getTime()) + '</span> <span style="font-size:0.68rem;color:var(--text-muted);">live</span>';
+      const checks = getSpotChecksForSession(log.id); let checksCell = '<span style="color:var(--text-muted);font-size:0.78rem;">—</span>'; if (checks.length > 0) { const okCount = checks.filter(s => s.note !== 'MISSED' && s.note !== 'OUTSIDE_VENUE').length, missCount = checks.filter(s => s.note === 'MISSED').length, outCount = checks.filter(s => s.note === 'OUTSIDE_VENUE').length; checksCell = '<button class="spot-summary-btn" data-spot-open="' + esc(log.id) + '" type="button"><span class="ok">' + okCount + ' ✓</span>' + (missCount ? '<span class="missed">· ' + missCount + ' missed</span>' : '') + (outCount ? '<span style="color:#fbd38d;">· ' + outCount + ' out</span>' : '') + '</button>'; } else if (!log.check_out_time) { checksCell = '<span style="color:var(--text-muted);font-size:0.72rem;">tracking…</span>'; }
       const tr = document.createElement('tr'); tr.style.borderBottom = '1px solid rgba(255,255,255,0.04)';
-      tr.innerHTML =
-        '<td style="padding:0.75rem 1.25rem;">' + globalIdx + '</td>' +
-        '<td style="padding:0.75rem 1rem;font-weight:600;"><div style="display:flex;align-items:center;gap:0.5rem;">' + Utils.avatarByName(log.reporter, 'xs') + '<span>' + esc(log.reporter) + '</span></div></td>' +
-        '<td style="padding:0.75rem 1rem;">' + esc(log.date) + '</td>' +
-        '<td style="padding:0.75rem 1rem;color:#9ae6b4;">' + esc(log.time) + '</td>' +
-        '<td style="padding:0.75rem 1rem;color:' + (log.check_out_time ? '#fc8181' : 'var(--text-muted)') + ';">' + esc(log.check_out_time || '—') + '</td>' +
-        '<td style="padding:0.75rem 1rem;font-size:0.8rem;">' + durationCell + '</td>' +
-        '<td style="padding:0.75rem 1rem;font-size:0.8rem;">' + checksCell + '</td>' +
-        '<td style="padding:0.75rem 1rem;font-size:0.75rem;">' + esc((log.lat || '—') + ', ' + (log.lon || '—')) + '</td>' +
-        '<td style="padding:0.75rem 1rem;">' + esc(log.location || '—') + '</td>' +
-        '<td style="padding:0.75rem 1rem;font-size:0.78rem;">' + (log.task_ref ? '📡 ' + esc(log.task_ref) : '—') + '</td>' +
-        '<td style="padding:0.75rem 1rem;">' + esc(log.note || '—') + '</td>' +
-        '<td style="padding:0.75rem 1rem;">' + esc(log.role) + '</td>' +
-        '<td style="padding:0.75rem 1rem;"><button class="card-action-btn" data-map-id="' + esc(log.id) + '" style="padding:0.25rem 0.5rem; font-size:0.85rem;" type="button">🗺️</button></td>';
+      tr.innerHTML = '<td style="padding:0.75rem 1.25rem;">' + globalIdx + '</td>' + '<td style="padding:0.75rem 1rem;font-weight:600;"><div style="display:flex;align-items:center;gap:0.5rem;">' + Utils.avatarByName(log.reporter, 'xs') + '<span>' + esc(log.reporter) + '</span></div></td>' + '<td style="padding:0.75rem 1rem;">' + esc(log.date) + '</td>' + '<td style="padding:0.75rem 1rem;color:#9ae6b4;">' + esc(log.time) + '</td>' + '<td style="padding:0.75rem 1rem;color:' + (log.check_out_time ? '#fc8181' : 'var(--text-muted)') + ';">' + esc(log.check_out_time || '—') + '</td>' + '<td style="padding:0.75rem 1rem;font-size:0.8rem;">' + durationCell + '</td>' + '<td style="padding:0.75rem 1rem;font-size:0.8rem;">' + checksCell + '</td>' + '<td style="padding:0.75rem 1rem;font-size:0.75rem;">' + esc((log.lat || '—') + ', ' + (log.lon || '—')) + '</td>' + '<td style="padding:0.75rem 1rem;">' + esc(log.location || '—') + '</td>' + '<td style="padding:0.75rem 1rem;font-size:0.78rem;">' + (log.task_ref ? '📡 ' + esc(log.task_ref) : '—') + '</td>' + '<td style="padding:0.75rem 1rem;">' + esc(log.note || '—') + '</td>' + '<td style="padding:0.75rem 1rem;">' + esc(log.role) + '</td>' + '<td style="padding:0.75rem 1rem;"><button class="card-action-btn" data-map-id="' + esc(log.id) + '" style="padding:0.25rem 0.5rem; font-size:0.85rem;" type="button">🗺️</button></td>';
       tbody.appendChild(tr);
     });
   });
-
-  tbody.querySelectorAll('[data-map-id]').forEach(btn => { btn.addEventListener('click', () => { const log = attendanceLogs.find(l => String(l.id) === String(btn.dataset.mapId)); if (log) openGeoMap(log); }); });
-  tbody.querySelectorAll('[data-spot-open]').forEach(btn => { btn.addEventListener('click', () => { const log = attendanceLogs.find(l => String(l.id) === String(btn.dataset.spotOpen)); if (log) openGeoMap(log); }); });
-
-  if (sorted.length > endIdx) {
-    const lm = document.createElement('tr'); lm.className = 'attendance-load-more-row';
-    lm.innerHTML = '<td colspan="13" style="text-align:center; padding:1rem;"><button class="btn btn-ghost attendance-load-more-btn" type="button">Load ' + Math.min(ATTENDANCE_PAGE_SIZE, sorted.length - endIdx) + ' more (' + (sorted.length - endIdx) + ' remaining)</button></td>';
-    lm.querySelector('.attendance-load-more-btn').onclick = () => { attendancePage++; renderAttendanceTable(); };
-    tbody.appendChild(lm);
-  }
+  tbody.querySelectorAll('[data-map-id]').forEach(btn => { btn.addEventListener('click', () => { const log = attendanceLogs.find(l => String(l.id) === String(btn.dataset.mapId)); if (log) openGeoMap(log); }); }); tbody.querySelectorAll('[data-spot-open]').forEach(btn => { btn.addEventListener('click', () => { const log = attendanceLogs.find(l => String(l.id) === String(btn.dataset.spotOpen)); if (log) openGeoMap(log); }); });
+  if (sorted.length > endIdx) { const lm = document.createElement('tr'); lm.className = 'attendance-load-more-row'; lm.innerHTML = '<td colspan="13" style="text-align:center; padding:1rem;"><button class="btn btn-ghost attendance-load-more-btn" type="button">Load ' + Math.min(ATTENDANCE_PAGE_SIZE, sorted.length - endIdx) + ' more (' + (sorted.length - endIdx) + ' remaining)</button></td>'; lm.querySelector('.attendance-load-more-btn').onclick = () => { attendancePage++; renderAttendanceTable(); }; tbody.appendChild(lm); }
 }
 
 function openGeoMap(log) {
-  if (!log) return;
-  const lat = parseFloat(log.lat), lon = parseFloat(log.lon);
-  if (!isFinite(lat) || !isFinite(lon)) { triggerNotificationToast('No coordinates recorded for this session.'); return; }
-
-  const info = document.getElementById('geoMapReporterInfo');
-  let durationStr = '—';
-  if (log.timestamp && log.check_out_timestamp) durationStr = formatDuration(new Date(log.check_out_timestamp) - new Date(log.timestamp));
-  else if (log.timestamp) durationStr = formatDuration(Date.now() - new Date(log.timestamp).getTime()) + ' (live)';
-
-  const venue = getVenueForSession(log);
-  const checks = getSpotChecksForSession(log.id);
-  const okCount = checks.filter(s => s.note !== 'MISSED' && s.note !== 'OUTSIDE_VENUE').length;
-  const missCount = checks.filter(s => s.note === 'MISSED').length;
-  const outCount = checks.filter(s => s.note === 'OUTSIDE_VENUE').length;
-
-  const timelineHtml = checks.length === 0 ? '<div class="spot-timeline-empty">No spot-checks recorded for this session.</div>' :
-    checks.map(s => {
-      const cls = s.note === 'MISSED' ? 'missed' : s.note === 'OUTSIDE_VENUE' ? 'missed' : 'ok';
-      const tag = s.note === 'MISSED' ? '✕ MISSED' : s.note === 'OUTSIDE_VENUE' ? '⚠ OUTSIDE VENUE' : '✓ VERIFIED';
-      return '<div class="spot-timeline-row ' + cls + '"><span class="st-time">' + esc(s.time || '—') + '</span><span class="st-tag">' + tag + '</span><span class="st-loc">' + esc(s.location || '') + '</span></div>';
-    }).join('');
-
-  info.innerHTML =
-    '<div style="display:flex; flex-wrap:wrap; gap:1rem; align-items:center;">' +
-      '<div style="display:flex;align-items:center;gap:0.5rem;">' + Utils.avatarByName(log.reporter, 'md') + '<div><span style="font-size:0.7rem; color:var(--text-muted); font-weight:700; letter-spacing:0.5px; display:block;">NAME</span><div style="font-weight:700;">' + esc(log.reporter) + '</div></div></div>' +
-      '<div><span style="font-size:0.7rem; color:var(--text-muted); font-weight:700; letter-spacing:0.5px;">DATE</span><div style="font-weight:600;">' + esc(log.date) + '</div></div>' +
-      '<div><span style="font-size:0.7rem; color:var(--text-muted); font-weight:700; letter-spacing:0.5px;">IN</span><div style="font-weight:600; color:#9ae6b4;">' + esc(log.time) + '</div></div>' +
-      '<div><span style="font-size:0.7rem; color:var(--text-muted); font-weight:700; letter-spacing:0.5px;">OUT</span><div style="font-weight:600; color:' + (log.check_out_time ? '#fc8181' : 'var(--text-muted)') + ';">' + esc(log.check_out_time || '—') + '</div></div>' +
-      '<div><span style="font-size:0.7rem; color:var(--text-muted); font-weight:700; letter-spacing:0.5px;">DURATION</span><div style="font-weight:600;">' + durationStr + '</div></div>' +
-      '<div><span style="font-size:0.7rem; color:var(--text-muted); font-weight:700; letter-spacing:0.5px;">LOCATION</span><div style="font-weight:600;">' + esc(log.location || '—') + '</div></div>' +
-      (log.task_ref ? '<div><span style="font-size:0.7rem; color:var(--text-muted); font-weight:700; letter-spacing:0.5px;">LINKED TO</span><div style="font-weight:600;">📡 ' + esc(log.task_ref) + '</div></div>' : '') +
-    '</div>' +
-    (venue ? '<div style="margin-top:0.6rem; font-size:0.8rem; color:var(--text-muted);">📍 Venue: <b>' + esc(venue.name) + '</b> · ' + venue.radius + ' m radius</div>' : '') +
-    (log.note ? '<div style="margin-top:0.5rem; font-size:0.82rem; color:var(--text-muted);">📝 ' + esc(log.note) + '</div>' : '') +
-    '<div class="spot-timeline"><div class="spot-timeline-title">Spot-check timeline · ' + okCount + ' verified, ' + missCount + ' missed' + (outCount ? ', ' + outCount + ' outside venue' : '') + '</div>' + timelineHtml + '</div>';
-
-  const bbox = (lon - 0.008) + ',' + (lat - 0.008) + ',' + (lon + 0.008) + ',' + (lat + 0.008);
-  document.getElementById('geoMapIframe').src = 'https://www.openstreetmap.org/export/embed.html?bbox=' + bbox + '&layer=mapnik&marker=' + lat + ',' + lon;
-  document.getElementById('geoMapOpenBtn').href = 'https://www.google.com/maps?q=' + lat + ',' + lon;
-  document.getElementById('geoMapModal').classList.add('active');
+  if (!log) return; const lat = parseFloat(log.lat), lon = parseFloat(log.lon); if (!isFinite(lat) || !isFinite(lon)) { triggerNotificationToast('No coordinates recorded for this session.'); return; }
+  const info = document.getElementById('geoMapReporterInfo'); let durationStr = '—'; if (log.timestamp && log.check_out_timestamp) durationStr = formatDuration(new Date(log.check_out_timestamp) - new Date(log.timestamp)); else if (log.timestamp) durationStr = formatDuration(Date.now() - new Date(log.timestamp).getTime()) + ' (live)';
+  const venue = getVenueForSession(log), checks = getSpotChecksForSession(log.id), okCount = checks.filter(s => s.note !== 'MISSED' && s.note !== 'OUTSIDE_VENUE').length, missCount = checks.filter(s => s.note === 'MISSED').length, outCount = checks.filter(s => s.note === 'OUTSIDE_VENUE').length;
+  const timelineHtml = checks.length === 0 ? '<div class="spot-timeline-empty">No spot-checks recorded for this session.</div>' : checks.map(s => { const cls = s.note === 'MISSED' ? 'missed' : s.note === 'OUTSIDE_VENUE' ? 'missed' : 'ok', tag = s.note === 'MISSED' ? '✕ MISSED' : s.note === 'OUTSIDE_VENUE' ? '⚠ OUTSIDE VENUE' : '✓ VERIFIED'; return '<div class="spot-timeline-row ' + cls + '"><span class="st-time">' + esc(s.time || '—') + '</span><span class="st-tag">' + tag + '</span><span class="st-loc">' + esc(s.location || '') + '</span></div>'; }).join('');
+  info.innerHTML = '<div style="display:flex; flex-wrap:wrap; gap:1rem; align-items:center;">' + '<div style="display:flex;align-items:center;gap:0.5rem;">' + Utils.avatarByName(log.reporter, 'md') + '<div><span style="font-size:0.7rem; color:var(--text-muted); font-weight:700; letter-spacing:0.5px; display:block;">NAME</span><div style="font-weight:700;">' + esc(log.reporter) + '</div></div></div>' + '<div><span style="font-size:0.7rem; color:var(--text-muted); font-weight:700; letter-spacing:0.5px;">DATE</span><div style="font-weight:600;">' + esc(log.date) + '</div></div>' + '<div><span style="font-size:0.7rem; color:var(--text-muted); font-weight:700; letter-spacing:0.5px;">IN</span><div style="font-weight:600; color:#9ae6b4;">' + esc(log.time) + '</div></div>' + '<div><span style="font-size:0.7rem; color:var(--text-muted); font-weight:700; letter-spacing:0.5px;">OUT</span><div style="font-weight:600; color:' + (log.check_out_time ? '#fc8181' : 'var(--text-muted)') + ';">' + esc(log.check_out_time || '—') + '</div></div>' + '<div><span style="font-size:0.7rem; color:var(--text-muted); font-weight:700; letter-spacing:0.5px;">DURATION</span><div style="font-weight:600;">' + durationStr + '</div></div>' + '<div><span style="font-size:0.7rem; color:var(--text-muted); font-weight:700; letter-spacing:0.5px;">LOCATION</span><div style="font-weight:600;">' + esc(log.location || '—') + '</div></div>' + (log.task_ref ? '<div><span style="font-size:0.7rem; color:var(--text-muted); font-weight:700; letter-spacing:0.5px;">LINKED TO</span><div style="font-weight:600;">📡 ' + esc(log.task_ref) + '</div></div>' : '') + '</div>' + (venue ? '<div style="margin-top:0.6rem; font-size:0.8rem; color:var(--text-muted);">📍 Venue: <b>' + esc(venue.name) + '</b> · ' + venue.radius + ' m radius</div>' : '') + (log.note ? '<div style="margin-top:0.5rem; font-size:0.82rem; color:var(--text-muted);">📝 ' + esc(log.note) + '</div>' : '') + '<div class="spot-timeline"><div class="spot-timeline-title">Spot-check timeline · ' + okCount + ' verified, ' + missCount + ' missed' + (outCount ? ', ' + outCount + ' outside venue' : '') + '</div>' + timelineHtml + '</div>';
+  const bbox = (lon - 0.008) + ',' + (lat - 0.008) + ',' + (lon + 0.008) + ',' + (lat + 0.008); document.getElementById('geoMapIframe').src = 'https://www.openstreetmap.org/export/embed.html?bbox=' + bbox + '&layer=mapnik&marker=' + lat + ',' + lon; document.getElementById('geoMapOpenBtn').href = 'https://www.google.com/maps?q=' + lat + ',' + lon; document.getElementById('geoMapModal').classList.add('active');
 }
 
 function updateAttendanceStats() {
-  const today = Utils.todayLocalISO();
-  const todayCount = attendanceLogs.filter(l => l.date === today && !isSpotCheckRow(l)).length;
-  const statToday = document.getElementById('statTodayCount');
-  const statTotal = document.getElementById('statTotalCount');
-  if (statToday) statToday.innerText = todayCount;
-  if (statTotal) statTotal.innerText = attendanceLogs.filter(l => !isSpotCheckRow(l)).length;
+  const today = Utils.todayLocalISO(); const todayCount = attendanceLogs.filter(l => l.date === today && !isSpotCheckRow(l)).length; const statToday = document.getElementById('statTodayCount'), statTotal = document.getElementById('statTotalCount'); if (statToday) statToday.innerText = todayCount; if (statTotal) statTotal.innerText = attendanceLogs.filter(l => !isSpotCheckRow(l)).length;
 }
 
 function startLiveClock() {
-  const clockEl = document.getElementById('liveClock');
-  const dateEl = document.getElementById('liveDate');
-  if (!clockEl) return;
-  const tick = () => {
-    const now = new Date();
-    clockEl.innerText = now.toLocaleTimeString('en-US', { hour12: true, hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    if (dateEl) dateEl.innerText = now.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
-  };
-  if (_clockTimer) clearInterval(_clockTimer);
-  tick(); _clockTimer = setInterval(tick, 1000);
+  const clockEl = document.getElementById('liveClock'), dateEl = document.getElementById('liveDate'); if (!clockEl) return;
+  const tick = () => { const now = new Date(); clockEl.innerText = now.toLocaleTimeString('en-US', { hour12: true, hour: '2-digit', minute: '2-digit', second: '2-digit' }); if (dateEl) dateEl.innerText = now.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }); };
+  if (_clockTimer) clearInterval(_clockTimer); tick(); _clockTimer = setInterval(tick, 1000);
 }
 
-const _geoCache = new Map();
-let _lastGeoCall = 0;
+const _geoCache = new Map(); let _lastGeoCall = 0;
 async function reverseGeocodeLabel(lat, lon) {
-  const key = lat.toFixed(4) + ',' + lon.toFixed(4);
-  if (_geoCache.has(key)) return _geoCache.get(key);
-  const wait = Math.max(0, 1100 - (Date.now() - _lastGeoCall));
-  if (wait > 0) await new Promise(r => setTimeout(r, wait));
-  _lastGeoCall = Date.now();
-  try {
-    const res = await fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=' + lat + '&lon=' + lon, { headers: { 'Accept': 'application/json' } });
-    const data = await res.json(); const a = data.address || {};
-    const label = a.suburb || a.village || a.town || a.city || a.county || a.state || 'Unknown Location';
-    _geoCache.set(key, label); if (_geoCache.size > 500) _geoCache.delete(_geoCache.keys().next().value);
-    return label;
-  } catch { return 'Location unavailable'; }
+  const key = lat.toFixed(4) + ',' + lon.toFixed(4); if (_geoCache.has(key)) return _geoCache.get(key); const wait = Math.max(0, 1100 - (Date.now() - _lastGeoCall)); if (wait > 0) await new Promise(r => setTimeout(r, wait)); _lastGeoCall = Date.now();
+  try { const res = await fetch('https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=' + lat + '&lon=' + lon, { headers: { 'Accept': 'application/json' } }); const data = await res.json(); const a = data.address || {}; const label = a.suburb || a.village || a.town || a.city || a.county || a.state || 'Unknown Location'; _geoCache.set(key, label); if (_geoCache.size > 500) _geoCache.delete(_geoCache.keys().next().value); return label; } catch { return 'Location unavailable'; }
 }
 
 async function processCheckIn() {
-  const btn = document.getElementById('checkInBtn');
-  if (!btn || !currentUser) return;
-  if (getActiveAttendanceSession()) { triggerNotificationToast('You are already checked in. Please check out first.'); return; }
-  const cooldown = getCheckInCooldownRemaining();
-  if (cooldown > 0) { const m = Math.floor(Math.ceil(cooldown / 1000) / 60), s = String(Math.ceil(cooldown / 1000) % 60).padStart(2, '0'); triggerNotificationToast('Please wait ' + m + ':' + s + ' before checking in again.'); return; }
-
-  btn.disabled = true; btn.innerText = '⏳ Locating...';
-  if (!navigator.geolocation) { triggerNotificationToast('Geolocation not supported.'); updateAttendanceButtons(); return; }
-
+  const btn = document.getElementById('checkInBtn'); if (!btn || !currentUser) return; if (getActiveAttendanceSession()) { triggerNotificationToast('You are already checked in. Please check out first.'); return; } const cooldown = getCheckInCooldownRemaining(); if (cooldown > 0) { const m = Math.floor(Math.ceil(cooldown / 1000) / 60), s = String(Math.ceil(cooldown / 1000) % 60).padStart(2, '0'); triggerNotificationToast('Please wait ' + m + ':' + s + ' before checking in again.'); return; }
+  btn.disabled = true; btn.innerText = '⏳ Locating...'; if (!navigator.geolocation) { triggerNotificationToast('Geolocation not supported.'); updateAttendanceButtons(); return; }
   navigator.geolocation.getCurrentPosition(async (pos) => {
-    const lat = pos.coords.latitude, lon = pos.coords.longitude, accuracy = pos.coords.accuracy, now = new Date();
-    const taskRefSelect = document.getElementById('attendanceTaskRef'), taskRefVal = taskRefSelect ? taskRefSelect.value : '';
-    let taskRefTitle = '', taskRefId = '';
-    if (taskRefVal) { const parts = taskRefVal.split('|'); taskRefId = parts[0] || ''; taskRefTitle = parts[1] || ''; }
-    const linkedDep = taskRefId ? deployments.find(d => String(d.id) === String(taskRefId)) : null;
-    const venue = linkedDep ? getVenueForDeployment(linkedDep) : null;
-
-    if (venue) {
-      const fence = geofenceCheck(venue, lat, lon);
-      if (!fence.ok) { triggerNotificationToast('❌ You are ' + Math.round(fence.dist) + ' m from "' + venue.name + '". Must be within ' + venue.radius + ' m.'); updateAttendanceButtons(); return; }
-    }
-
-    const locationLabel = await reverseGeocodeLabel(lat, lon);
-    const noteInput = document.getElementById('attendanceLocationNote'), note = noteInput ? noteInput.value.trim() : '';
-
-    const entry = {
-      id: 'pending', reporter: currentUser.name, role: currentUser.role, date: Utils.todayLocalISO(), time: Utils.fmtTime(now),
-      lat: lat.toFixed(6), lon: lon.toFixed(6), accuracy: Math.round(accuracy), location: locationLabel, note, timestamp: now.toISOString(),
-      check_out_time: '', check_out_lat: '', check_out_lon: '', check_out_timestamp: '', task_ref: taskRefTitle, task_ref_id: taskRefId, check_type: 'CHECK_IN', session_ref: null
-    };
-
-    if (supabaseClient) {
-      try {
-        const { data, error } = await supabaseClient.from('attendance').insert({
-          reporter: entry.reporter, role: entry.role, date: entry.date, time: entry.time, lat: parseFloat(entry.lat), lon: parseFloat(entry.lon), accuracy: entry.accuracy,
-          location: entry.location, note: entry.note, timestamp_iso: entry.timestamp, task_ref: entry.task_ref, task_ref_id: entry.task_ref_id, check_type: 'CHECK_IN'
-        }).select().single();
-        if (error) throw error;
-        if (data && data.id) entry.id = 'remote-' + data.id;
-      } catch (err) { triggerNotificationToast('Backend error: ' + err.message); updateAttendanceButtons(); return; }
-    }
-
-    attendanceLogs.unshift(entry);
-    flushCachedCollections(); renderAttendanceTable(true); updateAttendanceStats(); updateAttendanceButtons();
-    if (noteInput) noteInput.value = '';
-    ensureSpotScheduleForSession(entry); startSpotCheckScheduler();
-    triggerNotificationToast('✓ Checked in at ' + entry.time);
+    const lat = pos.coords.latitude, lon = pos.coords.longitude, accuracy = pos.coords.accuracy, now = new Date(); const taskRefSelect = document.getElementById('attendanceTaskRef'), taskRefVal = taskRefSelect ? taskRefSelect.value : ''; let taskRefTitle = '', taskRefId = ''; if (taskRefVal) { const parts = taskRefVal.split('|'); taskRefId = parts[0] || ''; taskRefTitle = parts[1] || ''; }
+    const linkedDep = taskRefId ? deployments.find(d => String(d.id) === String(taskRefId)) : null, venue = linkedDep ? getVenueForDeployment(linkedDep) : null;
+    if (venue) { const fence = geofenceCheck(venue, lat, lon); if (!fence.ok) { triggerNotificationToast('❌ You are ' + Math.round(fence.dist) + ' m from "' + venue.name + '". Must be within ' + venue.radius + ' m.'); updateAttendanceButtons(); return; } }
+    const locationLabel = await reverseGeocodeLabel(lat, lon); const noteInput = document.getElementById('attendanceLocationNote'), note = noteInput ? noteInput.value.trim() : '';
+    const entry = { id: 'pending', reporter: currentUser.name, role: currentUser.role, date: Utils.todayLocalISO(), time: Utils.fmtTime(now), lat: lat.toFixed(6), lon: lon.toFixed(6), accuracy: Math.round(accuracy), location: locationLabel, note, timestamp: now.toISOString(), check_out_time: '', check_out_lat: '', check_out_lon: '', check_out_timestamp: '', task_ref: taskRefTitle, task_ref_id: taskRefId, check_type: 'CHECK_IN', session_ref: null };
+    if (supabaseClient) { try { const { data, error } = await supabaseClient.from('attendance').insert({ reporter: entry.reporter, role: entry.role, date: entry.date, time: entry.time, lat: parseFloat(entry.lat), lon: parseFloat(entry.lon), accuracy: entry.accuracy, location: entry.location, note: entry.note, timestamp_iso: entry.timestamp, task_ref: entry.task_ref, task_ref_id: entry.task_ref_id, check_type: 'CHECK_IN' }).select().single(); if (error) throw error; if (data && data.id) entry.id = 'remote-' + data.id; } catch (err) { triggerNotificationToast('Backend error: ' + err.message); updateAttendanceButtons(); return; } }
+    attendanceLogs.unshift(entry); flushCachedCollections(); renderAttendanceTable(true); updateAttendanceStats(); updateAttendanceButtons(); if (noteInput) noteInput.value = ''; ensureSpotScheduleForSession(entry); startSpotCheckScheduler(); triggerNotificationToast('✓ Checked in at ' + entry.time);
   }, () => { updateAttendanceButtons(); triggerNotificationToast('Location access denied.'); }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 });
 }
 
 async function processCheckOut() {
-  const btn = document.getElementById('checkOutBtn');
-  if (!btn || !currentUser) return;
-  const activeSession = getActiveAttendanceSession();
-  if (!activeSession) { triggerNotificationToast('You are not currently checked in.'); return; }
-
-  btn.disabled = true; btn.innerText = '⏳ Locating...';
-  if (!navigator.geolocation) { triggerNotificationToast('Geolocation not supported.'); updateAttendanceButtons(); return; }
-
+  const btn = document.getElementById('checkOutBtn'); if (!btn || !currentUser) return; const activeSession = getActiveAttendanceSession(); if (!activeSession) { triggerNotificationToast('You are not currently checked in.'); return; }
+  btn.disabled = true; btn.innerText = '⏳ Locating...'; if (!navigator.geolocation) { triggerNotificationToast('Geolocation not supported.'); updateAttendanceButtons(); return; }
   navigator.geolocation.getCurrentPosition(async (pos) => {
-    const lat = pos.coords.latitude, lon = pos.coords.longitude, now = new Date();
-    const venue = getVenueForSession(activeSession);
-    if (venue) {
-      const fence = geofenceCheck(venue, lat, lon);
-      if (!fence.ok) { triggerNotificationToast('❌ You are ' + Math.round(fence.dist) + ' m from "' + venue.name + '". Must check out within ' + venue.radius + ' m.'); updateAttendanceButtons(); return; }
-    }
-
+    const lat = pos.coords.latitude, lon = pos.coords.longitude, now = new Date(); const venue = getVenueForSession(activeSession);
+    if (venue) { const fence = geofenceCheck(venue, lat, lon); if (!fence.ok) { triggerNotificationToast('❌ You are ' + Math.round(fence.dist) + ' m from "' + venue.name + '". Must check out within ' + venue.radius + ' m.'); updateAttendanceButtons(); return; } }
     const updates = { check_out_time: Utils.fmtTime(now), check_out_lat: lat.toFixed(6), check_out_lon: lon.toFixed(6), check_out_timestamp: now.toISOString() };
-
-    if (supabaseClient && String(activeSession.id).startsWith('remote-')) {
-      const remoteId = parseInt(String(activeSession.id).replace('remote-', ''), 10);
-      try {
-        const { error } = await supabaseClient.from('attendance').update({ check_out_time: updates.check_out_time, check_out_lat: parseFloat(updates.check_out_lat), check_out_lon: parseFloat(updates.check_out_lon), check_out_timestamp: updates.check_out_timestamp }).eq('id', remoteId);
-        if (error) throw error;
-      } catch (err) { triggerNotificationToast('Check-out failed: ' + err.message); updateAttendanceButtons(); return; }
-    }
-
-    Object.assign(activeSession, updates);
-    await logAudit('attendance_checkout', 'attendance', activeSession.id, currentUser.name, 'Session ended at ' + updates.check_out_time);
-    flushCachedCollections(); renderAttendanceTable(false); updateAttendanceStats(); stopSpotCheckScheduler(); updateAttendanceButtons();
-    const durationMs = new Date(updates.check_out_timestamp) - new Date(activeSession.timestamp);
-    triggerNotificationToast('✓ Checked out at ' + updates.check_out_time + ' · ' + formatDuration(durationMs));
+    if (supabaseClient && String(activeSession.id).startsWith('remote-')) { const remoteId = parseInt(String(activeSession.id).replace('remote-', ''), 10); try { const { error } = await supabaseClient.from('attendance').update({ check_out_time: updates.check_out_time, check_out_lat: parseFloat(updates.check_out_lat), check_out_lon: parseFloat(updates.check_out_lon), check_out_timestamp: updates.check_out_timestamp }).eq('id', remoteId); if (error) throw error; } catch (err) { triggerNotificationToast('Check-out failed: ' + err.message); updateAttendanceButtons(); return; } }
+    Object.assign(activeSession, updates); await logAudit('attendance_checkout', 'attendance', activeSession.id, currentUser.name, 'Session ended at ' + updates.check_out_time); flushCachedCollections(); renderAttendanceTable(false); updateAttendanceStats(); stopSpotCheckScheduler(); updateAttendanceButtons(); const durationMs = new Date(updates.check_out_timestamp) - new Date(activeSession.timestamp); triggerNotificationToast('✓ Checked out at ' + updates.check_out_time + ' · ' + formatDuration(durationMs));
   }, () => { updateAttendanceButtons(); triggerNotificationToast('Location access denied.'); }, { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 });
 }
 
-/* ═══════════════════════════════════════════════════════════════════════
-   SECTION 18: PROFILE SETTINGS (Avatar Upload)
-   ═══════════════════════════════════════════════════════════════════════ */
-
 function openProfileSettings() {
-  if (!currentUser) return;
-  const me = registeredUsersDB.find(u => u.name === currentUser.name) || { name: currentUser.name, avatar_url: currentUser.avatar_url || '' };
-  let modal = document.getElementById('profileSettingsModal');
-  if (!modal) {
-    modal = document.createElement('div');
-    modal.className = 'modal-overlay'; modal.id = 'profileSettingsModal';
-    modal.innerHTML =
-      '<div class="modal" style="max-width:480px; width:95vw;">' +
-        '<div class="modal-header"><h2 class="modal-title">Profile Settings</h2><button class="modal-close" data-close="profileSettingsModal" type="button">✕</button></div>' +
-        '<div class="modal-body" id="profileSettingsBody" style="gap:0.9rem;"></div>' +
-        '<div class="modal-footer"><button class="btn btn-ghost" data-close="profileSettingsModal" type="button">Cancel</button><button class="btn btn-primary" id="profileSavePhotoBtn" type="button">💾 Save Photo</button></div>' +
-      '</div>';
-    document.body.appendChild(modal);
-    modal.querySelectorAll('[data-close="profileSettingsModal"]').forEach(b => b.addEventListener('click', () => modal.classList.remove('active')));
-  }
-
-  const body = document.getElementById('profileSettingsBody');
-  body.innerHTML =
-    '<div style="text-align:center;">' + Utils.avatarHtml(me, 'xl') + '</div>' +
-    '<div><label class="form-label">Upload Photo</label><input type="file" id="avatarFileInput" class="form-input" accept="image/*" style="padding:0.5rem;"></div>' +
-    '<div style="font-size:0.78rem; color:var(--text-muted);">Max 2 MB · JPG, PNG, or WebP. Your photo is visible to all team members.</div>' +
-    '<div style="font-size:0.75rem; color:var(--text-muted);">Signed in as <b>' + esc(currentUser.name) + '</b> · ' + esc(currentUser.role) + '</div>';
-
-  document.getElementById('profileSavePhotoBtn').onclick = () => uploadAvatar(me);
-  document.getElementById('profileSettingsModal').classList.add('active');
+  if (!currentUser) return; const me = registeredUsersDB.find(u => u.name === currentUser.name) || { name: currentUser.name, avatar_url: currentUser.avatar_url || '' }; let modal = document.getElementById('profileSettingsModal');
+  if (!modal) { modal = document.createElement('div'); modal.className = 'modal-overlay'; modal.id = 'profileSettingsModal'; modal.innerHTML = '<div class="modal" style="max-width:480px; width:95vw;"><div class="modal-header"><h2 class="modal-title">Profile Settings</h2><button class="modal-close" data-close="profileSettingsModal" type="button">✕</button></div><div class="modal-body" id="profileSettingsBody" style="gap:0.9rem;"></div><div class="modal-footer"><button class="btn btn-ghost" data-close="profileSettingsModal" type="button">Cancel</button><button class="btn btn-primary" id="profileSavePhotoBtn" type="button">💾 Save Photo</button></div></div>'; document.body.appendChild(modal); modal.querySelectorAll('[data-close="profileSettingsModal"]').forEach(b => b.addEventListener('click', () => modal.classList.remove('active'))); }
+  const body = document.getElementById('profileSettingsBody'); body.innerHTML = '<div style="text-align:center;">' + Utils.avatarHtml(me, 'xl') + '</div>' + '<div><label class="form-label">Upload Photo</label><input type="file" id="avatarFileInput" class="form-input" accept="image/*" style="padding:0.5rem;"></div>' + '<div style="font-size:0.78rem; color:var(--text-muted);">Max 2 MB · JPG, PNG, or WebP. Your photo is visible to all team members.</div>' + '<div style="font-size:0.75rem; color:var(--text-muted);">Signed in as <b>' + esc(currentUser.name) + '</b> · ' + esc(currentUser.role) + '</div>';
+  document.getElementById('profileSavePhotoBtn').onclick = () => uploadAvatar(me); document.getElementById('profileSettingsModal').classList.add('active');
 }
 
 async function uploadAvatar(me) {
-  if (!currentUser) return;
-  const input = document.getElementById('avatarFileInput');
-  const file = input && input.files[0];
-  if (!file) { triggerNotificationToast('Pick a file first.'); return; }
-  if (file.size > 2 * 1024 * 1024) { triggerNotificationToast('File must be under 2 MB.'); return; }
-  if (!/^image\/(jpeg|png|webp)$/.test(file.type)) { triggerNotificationToast('JPG, PNG, or WebP only.'); return; }
-  if (!supabaseClient) { triggerNotificationToast('Backend unavailable.'); return; }
-
-  const btn = document.getElementById('profileSavePhotoBtn');
-  if (btn) { btn.disabled = true; btn.innerText = '⏳ Uploading…'; }
-
+  if (!currentUser) return; const input = document.getElementById('avatarFileInput'), file = input && input.files[0]; if (!file) { triggerNotificationToast('Pick a file first.'); return; } if (file.size > 2 * 1024 * 1024) { triggerNotificationToast('File must be under 2 MB.'); return; } if (!/^image\/(jpeg|png|webp)$/.test(file.type)) { triggerNotificationToast('JPG, PNG, or WebP only.'); return; } if (!supabaseClient) { triggerNotificationToast('Backend unavailable.'); return; }
+  const btn = document.getElementById('profileSavePhotoBtn'); if (btn) { btn.disabled = true; btn.innerText = '⏳ Uploading…'; }
   try {
-    const safeName = file.name.replace(/[^A-Za-z0-9._-]/g, '_');
-    const userId = currentUser.id || currentUser.name.replace(/\s+/g, '_');
-    const path = 'avatars/' + userId + '/' + Date.now() + '_' + safeName;
-    const storedPath = await Utils.uploadFile(supabaseClient, CONFIG.STORAGE_BUCKET, path, file);
-    const publicUrl = Utils.publicUrl(supabaseClient, CONFIG.STORAGE_BUCKET, storedPath);
-
-    const { error } = await supabaseClient.rpc('update_my_avatar', { p_token: Session.getToken(), p_avatar_url: publicUrl });
-    if (error) throw error;
-
-    const record = registeredUsersDB.find(u => u.name === currentUser.name);
-    if (record) record.avatar_url = publicUrl;
-    currentUser.avatar_url = publicUrl;
-
-    rebuildApplicationDOMViews(); evaluateClearancePermissions();
-    document.getElementById('profileSettingsModal').classList.remove('active');
-    triggerNotificationToast('✓ Photo updated.');
-  } catch (err) {
-    console.error(err); triggerNotificationToast('Upload failed: ' + err.message);
-  } finally {
-    if (btn) { btn.disabled = false; btn.innerText = '💾 Save Photo'; }
-  }
+    const safeName = file.name.replace(/[^A-Za-z0-9._-]/g, '_'), userId = currentUser.id || currentUser.name.replace(/\s+/g, '_'), path = 'avatars/' + userId + '/' + Date.now() + '_' + safeName;
+    const storedPath = await Utils.uploadFile(supabaseClient, CONFIG.STORAGE_BUCKET, path, file), publicUrl = Utils.publicUrl(supabaseClient, CONFIG.STORAGE_BUCKET, storedPath);
+    const { error } = await supabaseClient.rpc('update_my_avatar', { p_token: Session.getToken(), p_avatar_url: publicUrl }); if (error) throw error;
+    const record = registeredUsersDB.find(u => u.name === currentUser.name); if (record) record.avatar_url = publicUrl; currentUser.avatar_url = publicUrl;
+    rebuildApplicationDOMViews(); evaluateClearancePermissions(); document.getElementById('profileSettingsModal').classList.remove('active'); triggerNotificationToast('✓ Photo updated.');
+  } catch (err) { console.error(err); triggerNotificationToast('Upload failed: ' + err.message); } finally { if (btn) { btn.disabled = false; btn.innerText = '💾 Save Photo'; } }
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   SECTION 19: INITIALIZATION
+   SECTION 9: INITIALIZATION
    ═══════════════════════════════════════════════════════════════════════ */
 
 async function initApp() {
@@ -2075,19 +841,14 @@ async function initApp() {
     supabaseClient = window.supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY);
   }
 
-  // Robust session loading for your custom API
-  let sessionData = null;
   try {
-    const raw = localStorage.getItem(SESSION_KEY);
-    if (raw) sessionData = JSON.parse(raw);
-  } catch (e) { console.warn("Could not parse session."); }
-
-  if (sessionData) currentUser = sessionData.user || sessionData;
-  
-  // Fallback to the JC Session object if it has a getter
-  if (!currentUser && Session && typeof Session.get === 'function') {
-    currentUser = Session.get();
-  }
+    if (Session && typeof Session.get === 'function') currentUser = Session.get();
+    if (!currentUser && Session && typeof Session.getUser === 'function') currentUser = Session.getUser();
+    if (!currentUser) {
+      const raw = localStorage.getItem(SESSION_KEY);
+      if (raw) { const parsed = JSON.parse(raw); currentUser = parsed.user || parsed; }
+    }
+  } catch (e) { console.error("Session read error:", e); }
 
   if (currentUser) {
     console.log('Sentinel JCompass initialized (v7.5)');
@@ -2101,7 +862,6 @@ async function initApp() {
 
 document.addEventListener('DOMContentLoaded', initApp);
 
-// Make globally available for HTML inline clicks
 window.JC = window.JC || {};
 Object.assign(window.JC, {
   enforceSessionGuard, rebuildApplicationDOMViews, openProfileSettings, openOverdueProjectsModal, openAssignmentModal, openDeploymentModal,
