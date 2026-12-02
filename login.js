@@ -1,10 +1,9 @@
 /**
  * ══════════════════════════════════════════════════════════════════════
- *  JCompass — Login Controller (v11)
+ *  JCompass — Login Controller (v10)
  *  · Delegated submit listener (works regardless of DOM timing)
  *  · Reads the "Remember me" checkbox and passes it to Session.save
  *  · Falls back to hardcoded CONFIG if window.JC is missing
- *  · Lockout countdown no longer flashes "0s" on the last tick
  * ══════════════════════════════════════════════════════════════════════
  */
 (function () {
@@ -163,19 +162,18 @@
     btn.disabled = true;
 
     const tick = () => {
-      if (remaining <= 0) {
-        clearInterval(lockoutTimer);
-        lockoutTimer = null;
-        btn.disabled = false;
-        btn.textContent = 'Login';
-        hideError();
-        return;
-      }
       const m = Math.floor(remaining / 60);
       const s = String(remaining % 60).padStart(2, '0');
       const label = m > 0 ? `${m}:${s}` : `${s}s`;
       showError('Too many failed attempts. Try again in ' + label + '.');
       btn.textContent = 'Locked — ' + label;
+      if (remaining <= 0) {
+        clearInterval(lockoutTimer);
+        lockoutTimer = null;
+        btn.disabled = false;
+        btn.textContent = 'Login';
+        showError('You can try again now.');
+      }
       remaining--;
     };
     tick();
