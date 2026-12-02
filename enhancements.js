@@ -1,5 +1,5 @@
 /* ══════════════════════════════════════════════════════════════════════
-   Sentinel JCompass add-on — v6.8
+   Sentinel JCompass add-on — v6.9
    Load AFTER app.js.
    ══════════════════════════════════════════════════════════════════════ */
 
@@ -64,7 +64,9 @@
       statStaffCount:     'users',
       statTodayCheckins:  'attend'
     };
-    const role = window.JC.Session.user()?.role || 'STAFF';
+    const role = (window.JC && window.JC.Session && window.JC.Session.user)
+      ? ((window.JC.Session.user() || {}).role || 'STAFF')
+      : 'STAFF';
     const isStaff = role !== 'ADMIN' && role !== 'EDITOR';
 
     grid.querySelectorAll('.stat-card').forEach(card => {
@@ -111,6 +113,24 @@
       if (btn.dataset.bound) return;
       btn.dataset.bound = '1';
       btn.addEventListener('click', () => setMode(btn.dataset.mode));
+    });
+  }
+
+  /* ── Theme toggle (wires the tray theme chips) ───────────────── */
+  function initTheme() {
+    const setTheme = t => {
+      if (!t) return;
+      document.body.setAttribute('data-theme-profile', t);
+      try { localStorage.setItem('jcompass_theme', t); } catch {}
+      document.querySelectorAll('.theme-chip-btn').forEach(b => b.classList.toggle('active', b.dataset.theme === t));
+    };
+    let saved = 'forest';
+    try { saved = localStorage.getItem('jcompass_theme') || 'forest'; } catch {}
+    setTheme(saved);
+    document.querySelectorAll('.theme-chip-btn').forEach(btn => {
+      if (btn.dataset.bound) return;
+      btn.dataset.bound = '1';
+      btn.addEventListener('click', () => setTheme(btn.dataset.theme));
     });
   }
 
@@ -305,7 +325,7 @@
   function openTray() {
     $('controlTray')?.classList.add('active');
     $('controlTrayOverlay')?.classList.add('active');
-    setTimeout(initBrightness, 50);
+    setTimeout(() => { initBrightness(); initTheme(); }, 50);
   }
 
   function buildLayout() {
@@ -446,9 +466,21 @@
     if (dir && dir.closest('.panel-card')) dir.closest('.panel-card').classList.add('dir-panel');
 
     initBrightness();
+    initTheme();
     buildCabinetStats();
     buildLayout();
     wireTrayActions();
+
+    /* Re-run stats once the session is fully verified, since role
+       may not be known on the very first paint. */
+    (async () => {
+      try {
+        if (window.JC && window.JC.Session && typeof window.JC.Session.verify === 'function') {
+          await window.JC.Session.verify();
+        }
+      } catch (_) {}
+      buildCabinetStats();
+    })();
 
     setInterval(() => { if (window.JC.getAnnouncements) updateBellUI(); }, 3000);
   }
@@ -471,7 +503,7 @@
 
   document.addEventListener('click', e => {
     if (e.target.closest('#topbarProfileBtn')) {
-      setTimeout(initBrightness, 50);
+      setTimeout(() => { initBrightness(); initTheme(); }, 50);
     }
   }, true);
 
